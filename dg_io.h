@@ -37,31 +37,26 @@ typedef struct { int echo, spaces, headers, hdr, cleared, engine, hiccup, ign; u
 void dg_sim_init(dg_sim *s);
 size_t dg_sim_feed(dg_sim *s, const void *in, size_t n, char *out, size_t max);     /* what it answers */
 
-/* dg_bt.c: the head unit's Bluetooth module (AT commands on /dev/ttyPCH0) */
+/* dg_bt.c: the dongle by Bluetooth, through the launcher */
 enum { DG_BT_NONE, DG_BT_OPEN, DG_BT_LINKED };
-typedef struct { char addr[16], name[64]; int idx, cod, likely; } dg_btdev;
+typedef struct { char addr[16], name[64]; int cod, likely; } dg_btdev;
 typedef struct {
-    int fd, state, p;               /* p: the dongle's place in the module's list (P0-P4), -1 none */
-    long phone;                     /* the paused phone process, 0 none */
-    int guard, guard_back;          /* the pipes to and from the guardian, which holds the phone app */
-    int call, lost, prompt;         /* a call came in; the serial link went away; a pairing question */
-    char prompt_line[160], resp[256];
-    int resp_ok, resp_err;
-    uint8_t in[4096]; size_t nin;
-    uint8_t rx[8192]; size_t nrx;   /* serial data from the dongle */
-    char lines[4096]; size_t nlines;/* answer lines of the running command */
+    int state, fd;                  /* fd: the connected dongle, bytes in and out */
+    int over; char why[24];         /* it ended without us: call, screen, idle, link, ... */
+    char done[160];                 /* the last answer */
+    void (*found)(const dg_btdev *);
+    void (*code)(const char *);
 } dg_bt;
-int  dg_bt_open(dg_bt *b, char *err, size_t n);     /* pauses the phone app and takes the line; 0 or -1 with a sentence in err */
-void dg_bt_close(dg_bt *b, int quick);              /* always gives the line back and wakes the phone app */
+void dg_bt_event(dg_bt *b, const char *line);       /* a line from the launcher, without its "bt " */
+int  dg_bt_open(dg_bt *b, char *err, size_t n);     /* DG_OK, DG_EABORT, or DG_EIO with a sentence in err */
+void dg_bt_close(dg_bt *b);                         /* the phone goes on */
 int  dg_bt_search(dg_bt *b, int secs, void (*found)(const dg_btdev *));
-int  dg_bt_paired(dg_bt *b, dg_btdev *d, int max);  /* the module's list; idx = place */
-int  dg_bt_pair(dg_bt *b, int inq, const char *addr, const char *pin, void (*code)(const char *));   /* place in the list, -1 wrong PIN / refused, DG_E... */
-int  dg_bt_has_serial(dg_bt *b, int p);             /* 1 yes, 0 no, DG_E... */
-int  dg_bt_connect(dg_bt *b, int p, int *why);      /* 0, or -1 with the module's reason */
-int  dg_bt_unpair(dg_bt *b, int p);
-int  dg_bt_write(dg_io *io, const void *b, size_t n);
-int  dg_bt_read(dg_io *io, void *b, size_t max, int timeout_ms);
-void dg_bt_rescue(void);                            /* wakes a phone app that an earlier run left paused */
-void dg_bt_beat(dg_bt *b);                          /* tells the guardian that the engine is alive */
+/* DG_OK and the launcher's word in r: ok, pin (wrong PIN), full, unknown, failed */
+int  dg_bt_pair(dg_bt *b, const char *addr, const char *pin, void (*code)(const char *), char *r, size_t max);
+int  dg_bt_has_serial(dg_bt *b, const char *addr);  /* 1 yes, 0 no, DG_E... */
+int  dg_bt_connect(dg_bt *b, const char *addr, char *r, size_t max);     /* DG_OK: b->fd is the dongle; DG_EIO: r says why */
+void dg_bt_forget(dg_bt *b, const char *addr);
 int  dg_bt_likely(const char *name);
+void dg_bt_say(const char *cmd);                    /* dg_engine.c: a line for the launcher */
+void dg_events(int timeout_ms);                     /* dg_engine.c: takes in what the app sends, also while an order waits */
 #endif

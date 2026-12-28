@@ -337,6 +337,11 @@ static void steps_over(g80_app *a, void *ud) { (void)a; (void)ud; if (top()->id 
 /* ---------------------------------------------------------------- results from the engine */
 static void on_event(char *l)
 {
+    if (!strncmp(l, "bt\t", 3)) {           /* the engine speaks to the launcher */
+        if (g80_bt_there(G.a)) g80_bt(G.a, l + 3);
+        else if (!strcmp(l + 3, "on")) send_order("bt\tno launcher");
+        return;
+    }
     char *f[8] = { l, "", "", "", "", "", "", "" };
     int n = 1;
     for (char *p = l; *p && n < 8; p++) if (*p == '\t') { *p = 0; f[n++] = p + 1; }
@@ -464,7 +469,7 @@ static void pump(g80_app *a, void *ud)
     if (g80_headless(a) && G.fd >= 0) {      /* the script's clock is not a real one: every tick gets at least one line while the engine works */
         struct pollfd p = { G.fd, POLLIN, 0 };
         int i = top()->id, busy = G.link == K_BUSY || G.searching || G.scanning || G.clearing || G.ready == 1 || G.info == 1 || G.check == 1 || i == S_PAGE || i == S_GRAPH || i == S_TIRES;
-        poll(&p, 1, busy ? 400 : 5);
+        poll(&p, 1, busy ? 120 : 5);
     }
     while (G.fd >= 0 && (n = read(G.fd, t, sizeof t)) != 0) {
         if (n < 0) break;
@@ -1366,7 +1371,7 @@ static void on_bg(g80_app *a, void *ud)     /* the phone gets its Bluetooth back
     (void)a; (void)ud;
     if (G.demo) { send_order("stop"); return; }
     G.relink = G.link == K_LINKED;
-    send_order("release\tquick");      /* always: after a search the line is still ours */
+    send_order("release");      /* the launcher does it by itself, too */
     G.link = K_NONE;
     G.scanning = G.clearing = G.searching = 0;
     if (G.check == 1) G.check = 4;
@@ -1388,6 +1393,8 @@ static void on_fg(g80_app *a, void *ud)
     G.relink = 0;
     g80_redraw(a);
 }
+
+static void on_bt(g80_app *a, const char *line, void *ud) { (void)a; (void)ud; send_order("bt\t%s", line); }
 
 static void on_parked(g80_app *a, int parked, void *ud) { (void)ud; G.parked = parked; g80_safety_on_parked(&G.safety, parked); g80_redraw(a); }
 
@@ -1423,5 +1430,6 @@ int main(int argc, char **argv)
     cb.on_bg = on_bg;
     cb.on_quit = on_quit;
     cb.on_parked = on_parked;
+    cb.on_bt = on_bt;
     return g80_run(G.a, &cb, NULL);
 }

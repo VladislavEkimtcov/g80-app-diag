@@ -1,16 +1,17 @@
 #!/bin/bash
-# run_ui.sh <script> <out> [module scenario ...]: one headless run with a clean data folder, with tests/fake_module.py when a
+# run_ui.sh <script> <out> [module scenario ...]: one headless run with a clean data folder, with a stand-in module (tests/bridge.py) when a
 # scenario is given ("-" = a plain one). Prints what failed.
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"; B="$D/build/host/diag"; T="$2"; N="$1"; shift 2
 rm -rf "$T"; mkdir -p "$T/app" "$T/data" "$T/mod"; cp -R "$D/data" "$T/app/"
-M=
+M=; RUN=(); export G80_PLATFORM="${G80_PLATFORM:-$D/../g80-platform}"
 if [ $# -gt 0 ]; then
-    python3 "$D/tests/fake_module.py" "$T/mod" "$B/t_elm" "$@" & M=$!
+    python3 "$G80_PLATFORM/emulator/bt_sim.py" "$T/mod" "$B/t_elm" "$@" & M=$!
     for _ in $(seq 100); do [ -f "$T/mod/uart" ] && break; sleep 0.05; done
-    read -r u p < "$T/mod/uart"; export G80_DIAG_UART="$u" G80_DIAG_PHONE_PID="$p"
+    read -r u p < "$T/mod/uart"
+    RUN=(python3 "$D/tests/bridge.py" "$T/mod")
 fi
-G80_DIAG_FAST=1 G80_LOG_DIR="$T/log" G80_HEADLESS="$T/run" G80_SCRIPT="$D/tests/ui/$N.txt" G80_APP_DIR="$T/app" G80_DATA_DIR="$T/data" "$B/diag" >"$T/out" 2>&1
+G80_DIAG_FAST=1 G80_LOG_DIR="$T/log" G80_HEADLESS="$T/run" G80_SCRIPT="$D/tests/ui/$N.txt" G80_APP_DIR="$T/app" G80_DATA_DIR="$T/data" ${RUN[@]+"${RUN[@]}"} "$B/diag" >"$T/out" 2>&1
 rc=$?
 if [ -n "$M" ]; then
     sleep 1; case "$(ps -o state= -p "$p")" in T*) echo "ui $N: the phone app was left paused"; rc=1 ;; esac

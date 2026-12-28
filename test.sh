@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test.sh: every host test, those that do not depend on each other at the same time, then the target build. Exit 0 = all pass.
 #   t_proto      what may be sent, ISO-TP, fault codes, every decoder against answers of a real car
-#   test_bt.py   the engine against a stand-in for the Bluetooth module: pairing, faults, and that the phone app always wakes
+#   test_bt.py   the engine against the launcher's Bluetooth helper on a stand-in module: pairing, faults, what the person is told
 #   run_ui.sh    the screens, by dial: the demo car, the pairing wizard, a silent module. Screenshots: build/host/diag/ui_*/run
 set -uo pipefail
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

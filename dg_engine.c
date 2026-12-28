@@ -1,6 +1,7 @@
 /* dg_engine.c: the engine process. Orders come in as lines, results go out as lines; a new order ends the running one.
  *
  * in:  search | pair <inq> <addr> <name> <pin|auto> | connect <addr> <name> | usb | demo | release | forget <addr>
+ *      bt <what the launcher says about Bluetooth> (never ends the running order)
  *      scan | clear <hdr|all> | live <page> | one <signal> | ready | info | check | stop
  * out: see send() calls; the app reads them in diag.c on_event() */
 #include "dg_engine.h"
@@ -52,15 +53,31 @@ static void read_orders(int ms)
     ssize_t n = read(E.ctl, E.in + E.nin, sizeof E.in - 1 - E.nin);
     if (n > 0) E.nin += (size_t)n;
     else if (n == 0 || (errno != EINTR && errno != EAGAIN)) E.quit = 1;     /* the app is gone */
+    for (char *l = E.in, *e; (e = memchr(l, '\n', E.nin - (size_t)(l - E.in)));) {      /* the launcher's lines are no orders */
+        size_t k = (size_t)(e + 1 - l);
+        if (strncmp(l, "bt\t", 3)) { l = e + 1; continue; }
+        *e = 0;
+        char t[300];
+        snprintf(t, sizeof t, "%s", l + 3);
+        memmove(l, e + 1, E.nin - (size_t)(e + 1 - E.in));
+        E.nin -= k;
+        dg_bt_event(&E.bt, t);
+    }
 }
+
+void dg_events(int ms) { read_orders(ms); }
 
 int dg_wait(int fd, int ms)
 {
-    if (order_waits()) return DG_EABORT;
-    struct pollfd p[2] = { { E.ctl, POLLIN, 0 }, { fd, POLLIN, 0 } };
-    int r = poll(p, fd >= 0 ? 2 : 1, ms);
-    if (r > 0 && p[0].revents) { read_orders(0); if (order_waits()) return DG_EABORT; }
-    return r > 0 && fd >= 0 && p[1].revents ? 1 : 0;
+    for (uint64_t end = dg_now() + (uint64_t)ms;;) {        /* a line of the launcher does not end the wait */
+        uint64_t now = dg_now();
+        if (order_waits()) return DG_EABORT;
+        struct pollfd p[2] = { { E.ctl, POLLIN, 0 }, { fd, POLLIN, 0 } };
+        int r = poll(p, fd >= 0 ? 2 : 1, now < end ? (int)(end - now) : 0);
+        if (r > 0 && p[0].revents) { read_orders(0); if (order_waits()) return DG_EABORT; }
+        if (r > 0 && fd >= 0 && p[1].revents) return 1;
+        if (r <= 0 || (fd < 0 && dg_now() >= end)) return 0;
+    }
 }
 
 void dg_trace(const char *dir, const void *b, size_t n)
@@ -93,7 +110,9 @@ static void out(const char *f, ...)     /* one line to the app; tabs separate */
     }
 }
 
-/* ---------------------------------------------------------------- other lines to a dongle */
+void dg_bt_say(const char *cmd) { dg_trace("bt>", cmd, strlen(cmd)); out("bt\t%s", cmd); }
+
+/* ---------------------------------------------------------------- lines to a dongle */
 static int fd_write(dg_io *io, const void *b, size_t n)
 {
     const char *p = b;
@@ -145,11 +164,12 @@ static int sim_read(dg_io *io, void *b, size_t max, int ms)
 }
 
 /* ---------------------------------------------------------------- the link */
-static void drop(int quick)
+static void drop(void)
 {
     if (E.link == L_USB && E.ufd >= 0) close(E.ufd);
     E.ufd = -1;
-    if (E.bt.state != DG_BT_NONE) dg_bt_close(&E.bt, quick);
+    dg_bt_close(&E.bt);
+    E.bt.over = 0;
     E.link = L_NONE;
     if (E.trace) { fclose(E.trace); E.trace = NULL; }
 }
@@ -168,9 +188,14 @@ static void trace_open(const char *name)
 static int gone(int r)
 {
     if (r != DG_ELOST) return r < 0 && r != DG_EDENY;
-    int call = E.bt.call;
-    drop(0);
-    out("lost\t%s", call ? "call" : "link");
+    const char *why = "link";
+    if (E.link != L_USB && E.link != L_DEMO) {
+        for (uint64_t end = dg_now() + 700; !E.bt.over && dg_now() < end;) dg_events(50);      /* the socket closes a moment before the word comes */
+        if (!strcmp(E.bt.why, "call")) why = "call";
+        if (!strcmp(E.bt.why, "idle")) why = "idle";
+    }
+    drop();
+    out("lost\t%s", why);
     return 1;
 }
 
@@ -180,12 +205,13 @@ static int bt_up(void)
 {
     char err[160];
     if (E.bt.state != DG_BT_NONE) return 0;
-    if (E.link) drop(0);
+    if (E.link) drop();
     if (!E.trace) trace_open("last_session.txt");
     out("busy\tPausing the phone's Bluetooth");
-    if (dg_bt_open(&E.bt, err, sizeof err) == 0) return 0;
-    drop(1);
-    fail("module", err);
+    int r = dg_bt_open(&E.bt, err, sizeof err);
+    if (r == DG_OK) return 0;
+    drop();
+    if (r != DG_EABORT) fail("module", err);
     return -1;
 }
 
@@ -197,7 +223,7 @@ static void hello(const char *name, const char *addr)   /* steps 4 and 5, for ev
     if (r != DG_OK) {
         if (gone(r)) { if (r == DG_ELOST) return; }
         out("step\t4\tfail\t");
-        drop(0);
+        drop();
         if (r != DG_EABORT) fail("adapter", "It is connected, but it does not answer like an OBD dongle (ELM327).");
         return;
     }
@@ -211,45 +237,39 @@ static void hello(const char *name, const char *addr)   /* steps 4 and 5, for ev
     out("linked\t%s\t%s\t%s\t%s\t%d", name, addr, E.elm.adapter, E.elm.volt, r == 1);
 }
 
-static void serial_link(int p, const char *addr, const char *name, int known)
+static void serial_link(const char *addr, const char *name, int known)
 {
-    int why, r;
+    char w[160] = "";
+    int r;
     if (!known) {
         out("step\t2\trun\tLooking for its serial line");
-        r = dg_bt_has_serial(&E.bt, p);
-        if (gone(r)) { if (r == DG_ELOST) return; if (r == DG_EABORT) { drop(0); return; } }
-        if (r == 0) { out("step\t2\tfail\t"); drop(0); fail("noserial", "This device has no serial line, so it cannot be used here. A dongle for Android or Windows is the right kind."); return; }
+        r = dg_bt_has_serial(&E.bt, addr);
+        if (r == DG_ELOST) { gone(r); return; }
+        if (r == DG_EABORT) { drop(); return; }
+        if (r == 0) { out("step\t2\tfail\t"); drop(); fail("noserial", "This device has no serial line, so it cannot be used here. A dongle for Android or Windows is the right kind."); return; }
     }
     out("step\t2\tok\t");
     out("step\t3\trun\tConnecting");
-    r = dg_bt_connect(&E.bt, p, &why);
-    if (r == -1) r = dg_bt_connect(&E.bt, p, &why);
-    if (r != 0) {
-        char t[200];
+    r = dg_bt_connect(&E.bt, addr, w, sizeof w);
+    if (r != DG_OK) {
+        char t[300];
         if (r == DG_ELOST) { gone(r); return; }
+        if (!strcmp(w, "unknown")) { out("step\t1\tfail\t"); drop(); fail("unknown", "The car does not know this dongle any more. Search for it again."); return; }
         out("step\t3\tfail\t");
-        drop(0);
+        drop();
         if (r == DG_EABORT) return;
-        snprintf(t, sizeof t, "No connection (%d). Unplug the dongle, plug it in again, and try once more. If it still fails, turn Bluetooth off on your phone.", r == -1 ? why : r);
+        snprintf(t, sizeof t, "No connection (%s). Unplug the dongle, plug it in again, and try once more. If it still fails, turn Bluetooth off on your phone.", w[0] ? w : "timeout");
         fail("connect", t);
         return;
     }
     out("step\t3\tok\t");
     E.link = L_BT;
-    E.io = (dg_io){ dg_bt_write, dg_bt_read, &E.bt };
+    E.ufd = E.bt.fd;
+    E.io = (dg_io){ fd_write, fd_read, NULL };
     hello(name, addr);
 }
 
-static int place_of(const char *addr, int *count)
-{
-    dg_btdev d[8];
-    int n = dg_bt_paired(&E.bt, d, 8);
-    *count = n;
-    for (int i = 0; i < n; i++) if (!strcmp(d[i].addr, addr)) return d[i].idx;
-    return n < 0 && n != DG_EIO ? n : -1;
-}
-
-static void on_found(const dg_btdev *d) { out("dev\t%d\t%s\t%d\t%d\t%s", d->idx, d->addr, d->likely, d->cod, d->name); }
+static void on_found(const dg_btdev *d) { out("dev\t0\t%s\t%d\t%d\t%s", d->addr, d->likely, d->cod, d->name); }
 static void on_code(const char *c) { out("code\t%s", c); }
 
 static void do_search(void)
@@ -257,56 +277,44 @@ static void do_search(void)
     if (bt_up()) return;
     out("searching");
     int r = dg_bt_search(&E.bt, 20, on_found);
-    if (gone(r) && r == DG_ELOST) return;
+    if (r == DG_ELOST) { gone(r); return; }
     out("devend\t%d", r == DG_OK);
 }
 
-static void do_pair(int inq, const char *addr, const char *name, const char *pin)
+static void do_pair(const char *addr, const char *name, const char *pin)
 {
-    int n;
+    char w[60] = "";
     if (bt_up()) return;
     out("step\t1\trun\tPairing");
-    int p = place_of(addr, &n);
-    if (p < -1) { gone(p); return; }
-    if (p < 0) {
-        if (n >= 5) { out("step\t1\tfail\t"); drop(0); fail("full", "The car already knows five Bluetooth devices. Delete one in the car's Bluetooth settings, then try again."); return; }
-        int autopin = !strcmp(pin, "auto");
-        p = dg_bt_pair(&E.bt, inq, addr, autopin ? "1234" : pin, on_code);
-        if (p == -1 && autopin) p = dg_bt_pair(&E.bt, inq, addr, "0000", on_code);
-        if (p == DG_ELOST) { gone(p); return; }
-        if (p == DG_EABORT) { drop(0); return; }
-        if (p == DG_ETIME || p == DG_EIO) p = place_of(addr, &n);     /* it may be paired all the same */
-        if (p < 0) {
-            out("step\t1\tfail\t");
-            if (p == -1) out("pin\t%d\t%s\t%s", inq, addr, name);
-            else { drop(0); fail("pair", "Pairing did not work. Unplug the dongle, plug it in again, and search again."); }
-            return;
-        }
+    int r = dg_bt_pair(&E.bt, addr, pin, on_code, w, sizeof w);
+    if (r == DG_ELOST) { gone(r); return; }
+    if (r == DG_EABORT) { drop(); return; }
+    if (strcmp(w, "ok")) {
+        out("step\t1\tfail\t");
+        if (!strcmp(w, "pin")) { out("pin\t0\t%s\t%s", addr, name); return; }
+        drop();
+        if (!strcmp(w, "full")) fail("full", "The car already knows five Bluetooth devices. Delete one in the car's Bluetooth settings, then try again.");
+        else fail("pair", "Pairing did not work. Unplug the dongle, plug it in again, and search again.");
+        return;
     }
     out("step\t1\tok\t");
     out("paired\t%s\t%s", addr, name);
-    serial_link(p, addr, name, 0);
+    serial_link(addr, name, 0);
 }
 
 static void do_connect(const char *addr, const char *name)
 {
-    int n;
     if (bt_up()) return;
-    out("step\t1\trun\tFinding %s", name);
-    int p = place_of(addr, &n);
-    if (p < -1) { gone(p); return; }
-    if (p < 0) { out("step\t1\tfail\t"); drop(0); fail("unknown", "The car does not know this dongle any more. Search for it again."); return; }
     out("step\t1\tok\t");
-    serial_link(p, addr, name, 1);
+    serial_link(addr, name, 1);
 }
 
 static void do_forget(const char *addr)
 {
-    int n, had = E.bt.state != DG_BT_NONE;
+    int had = E.bt.state != DG_BT_NONE;
     if (bt_up()) return;
-    int p = place_of(addr, &n);
-    if (p >= 0) dg_bt_unpair(&E.bt, p);
-    if (!had) drop(0);
+    dg_bt_forget(&E.bt, addr);
+    if (!had) drop();
     out("forgot\t%s", addr);
 }
 
@@ -315,7 +323,7 @@ static void do_usb(void)
     static const struct { speed_t s; const char *n; } B[] = { { B115200, "115200" }, { B38400, "38400" }, { B9600, "9600" } };
     const char *t = getenv("G80_DIAG_USB");
     glob_t g;
-    drop(0);
+    drop();
     trace_open("last_session.txt");
     memset(&g, 0, sizeof g);
     if (!t && glob("/dev/ttyUSB*", 0, NULL, &g) == 0 && g.gl_pathc) t = g.gl_pathv[0];
@@ -334,17 +342,17 @@ static void do_usb(void)
         if (E.io.write(&E.io, "ATI\r", 4)) break;
         for (int k = 0; k < 4; k++) {
             int r = E.io.read(&E.io, b, sizeof b, 400);
-            if (r == DG_EABORT) { drop(0); return; }
+            if (r == DG_EABORT) { drop(); return; }
             if (r > 0 && memchr(b, '>', (size_t)r)) { out("step\t3\tok\t"); hello("USB cable", "usb"); return; }
         }
     }
-    drop(0);
+    drop();
     fail("usb", "The USB cable does not answer.");
 }
 
 static void do_demo(void)
 {
-    drop(0);
+    drop();
     trace_open("last_session.txt");
     dg_sim_init(&E.sim);
     E.sim.engine = getenv("G80_DIAG_ENGINE") != NULL;
@@ -645,12 +653,12 @@ static void order(char *l)
     int n = 1, r = 0;
     for (char *p = l; *p && n < 6; p++) if (*p == '\t') { *p = 0; f[n++] = p + 1; }
     if (!strcmp(f[0], "search")) do_search();
-    else if (!strcmp(f[0], "pair")) do_pair(atoi(f[1]), f[2], f[3], f[4]);
+    else if (!strcmp(f[0], "pair")) do_pair(f[2], f[3], f[4]);
     else if (!strcmp(f[0], "connect")) do_connect(f[1], f[2]);
     else if (!strcmp(f[0], "forget")) do_forget(f[1]);
     else if (!strcmp(f[0], "usb")) do_usb();
     else if (!strcmp(f[0], "demo")) do_demo();
-    else if (!strcmp(f[0], "release")) { drop(!strcmp(f[1], "quick")); out("released"); }
+    else if (!strcmp(f[0], "release")) { drop(); out("released"); }
     else if (!strcmp(f[0], "stop")) out("stopped");
     else if (!E.link) out("lost\tlink");
     else if (!strcmp(f[0], "scan")) do_scan(f[1][0] ? atoi(f[1]) : -1);
@@ -665,8 +673,6 @@ static void order(char *l)
 
 static void engine(void)
 {
-    uint64_t idle = dg_now();
-    dg_bt_rescue();
     while (!E.quit) {
         char *e = memchr(E.in, '\n', E.nin);
         if (e) {
@@ -676,22 +682,13 @@ static void engine(void)
             memmove(E.in, e + 1, E.nin - k - 1);
             E.nin -= k + 1;
             order(l);
-            idle = dg_now();
             continue;
         }
         if (E.nin >= sizeof E.in - 1) E.nin = 0;
-        read_orders(E.bt.state != DG_BT_NONE ? 300 : 1000);
-        if (E.bt.state != DG_BT_NONE && !order_waits()) {       /* a call, or the dongle is gone */
-            char b[256];
-            dg_io io = { NULL, NULL, &E.bt };
-            int r = dg_bt_read(&io, b, sizeof b, 0);
-            dg_bt_beat(&E.bt);
-            if (E.bt.call || r == DG_ELOST) gone(DG_ELOST);
-            /* nobody is there: 90 s in a list of dongles, 10 min connected without an order */
-            else if (dg_now() - idle > (E.link == L_BT ? 600000u : 90000u)) { drop(0); out("lost\tidle"); }
-        }
+        if (E.bt.over) gone(DG_ELOST);      /* a call, the dongle is gone, nobody has done anything for a while */
+        read_orders(1000);
     }
-    drop(1);
+    drop();
 }
 
 int dg_engine_start(const char *dir)
@@ -701,19 +698,13 @@ int dg_engine_start(const char *dir)
     pid_t k = fork();
     if (k < 0) { close(s[0]); close(s[1]); return -1; }
     if (k == 0) {
-        /* Out of the app's process group: the launcher kills that at once, and we still have to say goodbye to the dongle and
-         * wake the phone app (half a second). We end when the app's socket closes. */
-        setsid();
         signal(SIGPIPE, SIG_IGN);
-        signal(SIGHUP, SIG_IGN);
-        signal(SIGTERM, SIG_IGN);
         close(s[0]);
         if (s[1] != 3) close(3);        /* the launcher's line belongs to the app */
         memset(&E, 0, sizeof E);
         E.ctl = s[1];
         E.ufd = -1;
-        E.bt.fd = E.bt.guard = -1;
-        E.io.ctx = &E.bt;
+        E.bt.fd = -1;
         fcntl(E.ctl, F_SETFD, FD_CLOEXEC);
         snprintf(E.dir, sizeof E.dir, "%s", dir);
         mkdir(E.dir, 0755);

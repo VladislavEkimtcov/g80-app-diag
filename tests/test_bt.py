@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""The Bluetooth path against tests/fake_module.py: pairing, connecting, a scan, clearing, and above all that the phone app is
-never left paused and loses nothing. The cases run at the same time.   python3 tests/test_bt.py <build dir>"""
+"""The Bluetooth path of the app against the launcher's real helper (tests/bridge.py) and a stand-in module (bt_sim.py of g80-platform)
+with the demo dongle behind it: pairing, connecting, a scan, clearing, and what the person is told when something goes wrong. That the
+phone app always goes on is the launcher's to prove (its test_btdev.py); here it is only looked at.   python3 tests/test_bt.py <build dir>"""
 import os
 import re
 import shutil
@@ -11,6 +12,9 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bridge import SIM, Bridge      # noqa: E402
 
 B = Path(sys.argv[1]).resolve()
 HERE = Path(__file__).resolve().parent
@@ -27,17 +31,16 @@ ALL = []
 class Bench:
     def __init__(self, *sc):
         self.d = Path(tempfile.mkdtemp(prefix="dgbt"))
-        self.mod = subprocess.Popen([sys.executable, str(HERE / "fake_module.py"), str(self.d), str(B / "t_elm"), *sc])
+        self.mod = subprocess.Popen([sys.executable, SIM, str(self.d), str(B / "t_elm"), *sc])
         for _ in range(400):
             if (self.d / "uart").exists():
                 break
             time.sleep(0.02)
-        self.uart, p = (self.d / "uart").read_text().split()
-        self.phone = int(p)
-        env = dict(os.environ, G80_DIAG_UART=self.uart, G80_DIAG_PHONE_PID=p)
-        self.e = subprocess.Popen([str(B / "t_engine"), str(self.d / "data")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        self.phone = int((self.d / "uart").read_text().split()[1])
+        self.e = subprocess.Popen([str(B / "t_engine"), str(self.d / "data")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         os.set_blocking(self.e.stdout.fileno(), False)
-        self.text, self.pos = "", 0
+        self.text, self.pos, self.part = "", 0, ""
+        self.br = Bridge(self.d, lambda l: self.say("bt\t" + l))
         ALL.append(self)
 
     def say(self, t):
@@ -47,16 +50,22 @@ class Bench:
     def wait(self, rx, secs=20):
         end = time.time() + secs
         while time.time() < end:
-            try:
-                self.text += (self.e.stdout.read() or b"").decode()
-            except OSError:
-                pass
+            self.take()
             m = re.compile(rx, re.M).search(self.text, self.pos)
             if m:
                 self.pos = m.end()
                 return m
             time.sleep(0.01)
         raise AssertionError(f"no {rx!r} in:\n{self.text[-1500:]}\nlog: {self.log()[-600:]}")
+
+    def take(self):
+        self.part += (self.e.stdout.read() or b"").decode()
+        while "\n" in self.part:
+            l, self.part = self.part.split("\n", 1)
+            if l.startswith("bt\t"):
+                self.br.line(l[3:])
+            else:
+                self.text += l + "\n"
 
     def awake(self, secs=3):
         end = time.time() + secs
@@ -81,8 +90,11 @@ class Bench:
         self.say(f"pair\t{m[1]}\t{OBD}\tOBDII\t{pin}")
 
     def close(self):
+        self.say("release")
+        self.wait(r"^released")
         self.e.stdin.close()
         self.e.wait(10)
+        self.br.end()
         assert self.awake(), "the phone app was left paused"
         assert "!!" not in self.log(), "another device's link was touched"
         self.mod.send_signal(signal.SIGTERM)
@@ -108,7 +120,7 @@ def normal():
     assert not b.stolen(), f"the phone app read during the session: {b.stolen()[:80]}"
     b.say("release")
     b.wait(r"^released")
-    assert b.awake(0.5), "release must wake the phone app"
+    assert b.awake(2), "release must wake the phone app"
     assert "AT&BSCQ=P1,1,32" in b.log(), "our own link must be closed"
     t = (b.d / "data/last_session.txt").read_text()
     assert "Some" not in t and "A4C3F0112233" not in t and "Mazda" not in t, "the trace names other people's devices"
@@ -121,7 +133,7 @@ def slow_person():      # looks at the list for a while before picking; the engi
     b = Bench()
     b.say("search")
     b.wait(r"^devend\t1")
-    time.sleep(23)          # longer than the guardian's patience
+    time.sleep(8)           # longer than the helper waits for a word of the launcher
     assert state(b.phone) == "T"
     b.say(f"pair\t1\t{OBD}\tOBDII\tauto")
     b.wait(r"^linked\t")
@@ -135,7 +147,7 @@ def slow_person():      # looks at the list for a while before picking; the engi
 def wrong_pin():
     b = Bench("pin")
     b.find()
-    b.wait(r"^pin\t1\t" + OBD + r"\tOBDII")
+    b.wait(r"^pin\t0\t" + OBD + r"\tOBDII")
     b.say(f"pair\t1\t{OBD}\tOBDII\t9876")
     b.wait(r"^linked\t")
     assert b.log().count("PAIRQ") == 3
@@ -201,47 +213,49 @@ def prompt():
     b.close()
 
 
-def killed():       # the launcher kills the app: the engine still says goodbye
+def elsewhere():        # the launcher ends it: another screen in front
     b = Bench()
-    b.find()
-    b.wait(r"^linked\t")
-    b.say("live\t0")
-    b.wait(r"^round")
-    b.e.kill()
-    b.e.wait()
-    assert b.awake(2), "the app was killed: the phone app must wake"
-    time.sleep(0.6)
-    assert "AT&BSCQ=P1,1,32" in b.log()
-    b.e = subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    b.say("search")
+    b.wait(r"^searching")
+    b.br.say("quit")
+    b.wait(r"^lost\tlink")
+    b.say("search")
+    b.wait(r"^devend\t1")
     b.close()
 
 
-def engine_killed():        # the worst case: the engine itself dies; the guardian wakes the phone app
+def changed_mind():     # a new order while it connects or searches
     b = Bench()
-    b.find()
-    b.wait(r"^linked\t")
-    kids = subprocess.run(["pgrep", "-P", str(b.e.pid)], capture_output=True, text=True).stdout.split()
-    assert len(kids) == 1
-    os.kill(int(kids[0]), signal.SIGKILL)
-    assert b.awake(2), "the engine died: the guardian must wake the phone app"
-    assert b.e.wait(5) == 3
-    b.e = subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    b.say("search")
+    b.wait(r"^searching")
+    b.say("search")
+    b.wait(r"^searching")
+    b.wait(r"^devend\t1")
+    b.say(f"pair\t0\t{OBD}\tOBDII\tauto")
+    b.wait(r"^step\t1\trun")
+    b.say("release")
+    b.wait(r"^released")
+    b.say("search")
+    b.wait(r"^devend\t1")
     b.close()
 
 
-def engine_hung():          # stopped, not dead: 20 s of silence, then the guardian ends it
-    b = Bench()
-    b.find()
-    b.wait(r"^linked\t")
-    kid = int(subprocess.run(["pgrep", "-P", str(b.e.pid)], capture_output=True, text=True).stdout)
-    os.kill(kid, signal.SIGSTOP)
-    assert b.awake(24), "the engine hangs: the guardian must wake the phone app"
-    assert b.e.wait(5) == 3
-    b.e = subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+def in_a_call():
+    b = Bench("incall")
+    b.say("search")
+    b.wait(r"^fail\tmodule\tA call is on")
     b.close()
 
 
-CASES = [engine_hung, normal, slow_person, wrong_pin, refusals, second_try, ring, lost, dead, prompt, killed, engine_killed]
+def old_launcher():
+    b = Bench()
+    b.br.line = lambda t: b.say("bt\tno launcher") if t == "on" else None
+    b.say("search")
+    b.wait(r"^fail\tmodule\tThis needs a newer")
+    b.close()
+
+
+CASES = [slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
 with ThreadPoolExecutor(7) as ex:
     def one(f):
         t = time.time()

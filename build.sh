@@ -38,6 +38,7 @@ build_host() {
     local out="$D/build/host/$APP" srcs=() s
     [ -f "$G80_PLATFORM/build/host/sdk/libg80app.a" ] || "$G80_PLATFORM/build.sh"
     [ -f "$G80_SAFETY/build/host/libg80safety.a" ] || "$G80_SAFETY/build.sh" host
+    [ -x "$G80_PLATFORM/build/host/launcher/g80launcher" ] || "$G80_PLATFORM/core/launcher/build.sh" host   # its --bt, for the tests
     mkdir -p "$out"
     for s in "${SRCS[@]}"; do srcs+=("$D/$s.c"); done
     # shellcheck disable=SC2046
@@ -46,21 +47,14 @@ build_host() {
     echo "host: $out/$APP"
 }
 
-build_guest() {   # the test tools for the emulator: build/guest/
-    local out="$D/build/guest" f s objs
+build_guest() {   # the demo dongle for the emulator: build/guest/t_elm
+    local out="$D/build/guest" s objs=()
     mkdir -p "$out/obj"
-    for f in t_elm t_engine; do
-        objs=()
-        for s in "tests/$f" dg_engine dg_bt dg_elm dg_sim dg_proto; do
-            case "$f $s" in "t_elm dg_engine"|"t_elm dg_bt"|"t_elm dg_elm") continue ;; esac
-            # shellcheck disable=SC2046
-            xcc -c "$D/$s.c" -I"$D" -o "$out/obj/$f-${s##*/}.o" $("$SDK/flags.sh" target-cflags)
-            objs+=("$out/obj/$f-${s##*/}.o")
-        done
-        # shellcheck disable=SC2046
-        xlink "$out/$f" "${objs[@]}" -- $("$SDK/flags.sh" target-xlibs)
+    for s in tests/t_elm dg_sim dg_proto; do
+        xcc -c "$D/$s.c" -I"$D" -o "$out/obj/${s##*/}.o"
+        objs+=("$out/obj/${s##*/}.o")
     done
-    cp "$D/tests/fake_module.py" "$D/tests/emulator_guest.py" "$out/"
+    xlink "$out/t_elm" "${objs[@]}" -- m
 }
 
 build_tests() {   # small programs for test.sh
@@ -68,7 +62,7 @@ build_tests() {   # small programs for test.sh
     # shellcheck disable=SC2046
     hcc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$D" -o "$out/t_proto" "$D/tests/t_proto.c" "$D/dg_proto.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs) &
     hcc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$D" -o "$out/t_elm" "$D/tests/t_elm.c" "$D/dg_sim.c" "$D/dg_proto.c" &
-    hcc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$D" -o "$out/t_engine" "$D/tests/t_engine.c" "$D/dg_engine.c" "$D/dg_bt.c" "$D/dg_elm.c" "$D/dg_sim.c" "$D/dg_proto.c" &
+    hcc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$D" -o "$out/t_engine" "$D/tests/t_engine.c" "$D/dg_engine.c" "$D/dg_bt.c" "$D/dg_elm.c" "$D/dg_sim.c" "$D/dg_proto.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs) &
     local p rc=0
     for p in $(jobs -p); do wait "$p" || rc=1; done
     return $rc

@@ -6,7 +6,7 @@ A diagnostic app for a real car. `README.md` says what it does, `docs/BLUETOOTH.
 |---|---|
 | `diag.c` | the screens (UI process, SDK, timers only) |
 | `dg_engine.c` | the engine process: orders in, events out (the list is in `diag.c` `on_event` and `dg_engine.c` `order`) |
-| `dg_bt.c` | the head unit's Bluetooth module; pauses and wakes the phone app |
+| `dg_bt.c` | asks the launcher for the car's Bluetooth (`bt` lines, by way of `diag.c`); the dongle is a socket |
 | `dg_elm.c`, `dg_proto.c` | the dongle; the protocols, decoders and `dg_allowed` |
 | `dg_sim.c` | the demo car, also the car of the tests |
 | `dg_signals.h`, `dg_sim_data.h` | generated: `tools/make_tables.py` |
@@ -15,8 +15,8 @@ A diagnostic app for a real car. `README.md` says what it does, `docs/BLUETOOTH.
 
 1. **`dg_allowed` stays the only way to the car, and stays read-only plus clearing codes.** No session change, security access,
    writes, routines, resets or programming. A new service needs the owner's yes and a source better than a forum post.
-2. **The phone app must always wake again.** Every change to `dg_bt.c` or `dg_engine.c` needs `tests/test_bt.py` and `tests/emulator_e2e.sh` to pass
-   (the Mac pauses with plain signals, the car with ptrace: only the emulator tests the real thing).
+2. **Bluetooth goes through the launcher only** (g80-platform spec 30 section 13): this app never opens the module or touches the phone app.
+   Every change to `dg_bt.c` or `dg_engine.c` needs `tests/test_bt.py`, and `tests/emulator_e2e.sh` before a release.
 3. A decoder needs a recorded answer from a car in `tests/captures`. No invented values, and no invented texts for unknown codes.
 4. Never commit reports, `last_session.txt`, `car_check_*.txt`, VINs, or addresses of real devices.
 

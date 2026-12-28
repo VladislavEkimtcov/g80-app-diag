@@ -1,4 +1,4 @@
-/* t_elm.c: the demo dongle as a filter (stdin -> stdout), for tests/fake_module.py. */
+/* t_elm.c: the demo dongle as a filter (stdin -> stdout), for bt_sim.py of g80-platform. */
 #include "../dg_io.h"
 #include <time.h>
 #include <unistd.h>
