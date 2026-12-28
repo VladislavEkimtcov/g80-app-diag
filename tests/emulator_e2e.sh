@@ -16,15 +16,15 @@ lines() { gx "wc -l < $1" | tr -dc 0-9; }
 LL=/usr_data/g80/log/launcher.log
 "$D/build.sh" target >/dev/null && "$D/build.sh" guest >/dev/null || exit 1
 rm -rf "$EV/diag"; cp -R "$D/build/diag" "$EV/diag"
+[ -n "${E2E_STAY:-}" ] || trap 'kill "$(cat "$P/build/e2e/bt/web.pid")" 2>/dev/null; "$emu" stop >/dev/null 2>&1' EXIT     # E2E_STAY=1: leaves the unit up
 BT_DEVICE="$D/build/guest/t_elm" BT_APP="$EV/diag" "$P/tests/emulator_bt.sh" --keep || exit 1
-trap 'kill "$(cat "$P/build/e2e/bt/web.pid")" 2>/dev/null; "$emu" stop >/dev/null 2>&1' EXIT
 u0=$(gx "cut -d' ' -f1 /proc/uptime")
 
 echo "== from its tile"
-for i in 1 2 3; do key ccp_home 3; s=$(lines /usr_data/g80/log/shell.log); tap 365 240; until_guest 6 "tail -n +$((s + 1)) /usr_data/g80/log/shell.log | grep -q 'FG response sent'" && break; done
-shot 1_grid
+for i in 1 2 3; do key ccp_home 4; s=$(lines $LL); tap 365 240; until_guest 45 "tail -n +$((s + 1)) $LL | grep -q ' scan: '" && break; done
+sleep 1; shot 1_grid
 n=$(gx "grep scan: $LL | tail -1" | sed 's/.*apps (\(.*\) ).*/\1/' | tr ' ' '\n' | grep -v '^$' | grep -n -x diag | cut -d: -f1)
-for i in 1 2 3; do jog -12 3; [ "${n:-1}" -gt 1 ] && jog $((n - 1)); key ccp_push 1; until_guest 8 "pidof diag >/dev/null" && break; key ccp_back 1; done
+jog -12 3; [ "${n:-1}" -gt 1 ] && jog $((n - 1)); key ccp_push 1; until_guest 15 "pidof diag >/dev/null"
 sleep 2; key ccp_push 1; shot 2_home; until_guest 5 "pidof diag >/dev/null" && ok "it runs" || bad "it does not run: $(gx "tail -5 $LL")"      # push: I'm a passenger
 p0=$(gx "pidof AppBtPhone")
 jog 6; key ccp_push 1; shot 3_dongle; key ccp_push 5; shot 4_found; key ccp_push 6; shot 5_connected
