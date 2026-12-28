@@ -43,7 +43,7 @@ typedef struct { char addr[16], name[64]; int idx, cod, likely; } dg_btdev;
 typedef struct {
     int fd, state, p;               /* p: the dongle's place in the module's list (P0-P4), -1 none */
     long phone;                     /* the paused phone process, 0 none */
-    int guard;                      /* the pipe that keeps the guardian quiet */
+    int guard, guard_back;          /* the pipes to and from the guardian, which holds the phone app */
     int call, lost, prompt;         /* a call came in; the serial link went away; a pairing question */
     char prompt_line[160], resp[256];
     int resp_ok, resp_err;

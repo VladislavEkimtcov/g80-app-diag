@@ -6,8 +6,9 @@
 The factory phone app is played by a child process that reads the same pty: whatever it reads while it should be paused is written to
 <dir>/stolen. <dir>/log has the commands. t_elm is the demo dongle (dg_sim.c) as a filter. Scenarios: pin (the dongle wants 9876), full, noserial, busy
 (first connect fails), call (rings during the session), drop (link lost during the session), dead (module silent), old (an ELM that knows no FC commands),
-prompt (PIN question from another device in the middle), blockread (the phone app sits in a blocking read, as the real one does).
-Also runs on the car's old Python 2 (tests/emulator_guest.py)."""
+prompt (PIN question from another device in the middle), blockread (the phone app sits in a blocking read, as the real one does),
+unit (in the emulator: /dev/ttyPCH0 leads here and the unit's own phone app is the other reader; every unknown command gets OK).
+Also runs on the car's old Python 2.6 (tests/emulator_guest.py)."""
 import fcntl
 import os
 import pty
@@ -25,8 +26,8 @@ m, s = pty.openpty()
 tty.setraw(s)
 tty.setraw(m)
 name = os.ttyname(s)
-phone = os.fork()
-if phone == 0:          # the phone app: reads whatever comes (not with a blocking read: macOS finishes that one after a SIGSTOP, Linux does not)
+phone = 0 if "unit" in sc else os.fork()
+if phone == 0 and "unit" not in sc:          # the phone app: reads whatever comes (not with a blocking read: macOS finishes that one after a SIGSTOP, Linux does not)
     os.close(m)
     if "blockread" not in sc:
         fcntl.fcntl(s, fcntl.F_SETFL, fcntl.fcntl(s, fcntl.F_GETFL) | os.O_NONBLOCK)
@@ -40,11 +41,11 @@ if phone == 0:          # the phone app: reads whatever comes (not with a blocki
         with open(d + "/stolen", "ab") as f:
             f.write(b)
 log = open(d + "/log", "w", buffering=1)
-elm = subprocess.Popen([elm_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+elm = None
 OBD, PHONE = "00197D0A1B2C", "A4C3F0112233"
 paired = {0: (PHONE, 'Some "Phone', "7A020C")}
 if "full" in sc:
-    paired.update({i: ("00000000000%d" % i, "Other %d" % i, "7A020C") for i in range(1, 5)})
+    paired.update((i, ("00000000000%d" % i, "Other %d" % i, "7A020C")) for i in range(1, 5))
 state = {"linked": None, "tx": 0, "fails": 1 if "busy" in sc else 0, "out": b""}
 later = []              # (time, bytes)
 rnd = random.Random(3)
@@ -118,10 +119,13 @@ def command(c):
         paired.pop(int(c[8:]), None)
         send("OK")
     else:
-        send("ERROR:1002")
+        send("OK" if "unit" in sc else "ERROR:1002")
 
 
 def data(b):            # AT&SPTX
+    global elm
+    if not elm:
+        elm = subprocess.Popen([elm_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
     if not state["linked"]:
         send("ERROR:5001")
         return
@@ -141,27 +145,29 @@ def data(b):            # AT&SPTX
         state["linked"] = None
 
 
+if "unit" in sc:
+    os.chmod(name, 0o666)
+    os.symlink(name, "/dev/ttyPCH0")
 with open(d + "/uart.tmp", "w") as f:
     f.write("%s %d\n" % (name, phone))
 os.rename(d + "/uart.tmp", d + "/uart")
 
 
 def bye(*_):
-    try:
-        os.kill(phone, signal.SIGKILL)
-    finally:
-        elm.kill()
-        os._exit(0)
+    for p in (phone, elm and elm.pid):
+        if p:
+            os.kill(p, signal.SIGKILL)
+    os._exit(0)
 
 
 signal.signal(signal.SIGTERM, bye)
 buf = b""
-end = time.time() + 240
+end = time.time() + (3600 if "unit" in sc else 240)
 while time.time() < end:
-    r, _, _ = select.select([m, elm.stdout], [], [], 0.005)
+    r, _, _ = select.select([m] + ([elm.stdout] if elm else []), [], [], 0.005)
     if m in r:
         buf += os.read(m, 4096)
-    if elm.stdout in r:
+    if elm and elm.stdout in r:
         state["out"] += os.read(elm.stdout.fileno(), 4096)
     while state["out"] and state["linked"]:     # in pieces of any size, with a line of its own between them now and then
         k = rnd.randint(1, 60)

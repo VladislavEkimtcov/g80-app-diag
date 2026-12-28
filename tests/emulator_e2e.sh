@@ -28,18 +28,23 @@ bye() { [ -n "$WEB" ] && kill "$WEB" 2>/dev/null; [ "$KEEP" = --keep ] || [ $STA
 trap bye EXIT
 for try in 1 2 3; do
     echo "== boot, try $try"; STARTED=1; "$emu" run gopro --sd "$CARD" >/dev/null || exit 1
-    "$emu" wait 600 >/dev/null 2>&1; "$emu" micom >/dev/null 2>&1
+    "$emu" wait 600 >/dev/null 2>&1
+    # the emulator has no Bluetooth UART and the phone app ends without one: the stand-in is there before the phone app starts (about 30 s)
+    "$emu" push "$D/tests/fake_module.py" /tmp/fake_module.py >/dev/null
+    gx "mkdir -p /tmp/fakebt; chmod 777 /tmp/fakebt; python /tmp/fake_module.py /tmp/fakebt /tmp/diagtest/t_elm unit </dev/null >/tmp/fakebt/err 2>&1 & sleep 4; ls -lL /dev/ttyPCH0; cut -d' ' -f1 /proc/uptime"
+    gx "test -e /dev/ttyPCH0" || { echo "the stand-in module did not start: $(gx "cat /tmp/fakebt/err")"; exit 1; }
+    "$emu" micom >/dev/null 2>&1
     until_guest 240 "pidof AppSettings >/dev/null && pidof AppBtPhone >/dev/null" && break
     "$emu" stop >/dev/null 2>&1; [ $try = 3 ] && { echo "no boot"; exit 1; }
 done
 echo "       up after $SECONDS s"
 "$emu" web --port 8080 >"$EV/web.txt" 2>&1 & WEB=$!
 until_guest 60 "grep -q 'scan:.*diag' $LL" && ok "the launcher lists diag" || bad "not listed: $(gx "tail -3 $LL")"
-gx "ls -l /dev/ttyPCH0 /dev/ttyPCH1; ps -eo pid,user,args | grep [A]ppBtPhone; id meego; uname -r"
+gx "cat /tmp/fakebt/err; ps -eo pid,user,args | grep [A]ppBtPhone; id meego; uname -r"
 u0=$(gx "cut -d' ' -f1 /proc/uptime"); n0=$(lines $L)
 
 echo "== Bluetooth on the unit"
-gx "cp -r /navi/diagtest /tmp/diagtest; chown -R meego /tmp/diagtest; chmod 755 /tmp/diagtest/t_*; su meego -c 'python /tmp/diagtest/emulator_guest.py 45' 2>&1" 280 | tee "$EV/guest.txt"
+gx "cp -r /navi/diagtest /tmp/diagtest; chmod 644 /tmp/fakebt/log; chown -R meego /tmp/diagtest; chmod 755 /tmp/diagtest/t_*; su meego -c 'python /tmp/diagtest/emulator_guest.py 45' 2>&1" 300 | tee "$EV/guest.txt"
 grep -q '^RESULT 0 failed' "$EV/guest.txt" || bad "guest test"
 
 echo "== from its tile"
@@ -47,13 +52,14 @@ for i in 1 2 3; do key ccp_home 3; s=$(lines /usr_data/g80/log/shell.log); tap 3
 shot 1_grid
 n=$(gx "grep scan: $LL | tail -1" | sed 's/.*apps (\(.*\) ).*/\1/' | tr ' ' '\n' | grep -v '^$' | grep -n -x diag | cut -d: -f1)
 for i in 1 2 3; do jog -12 3; [ "${n:-1}" -gt 1 ] && jog $((n - 1)); key ccp_push 1; until_guest 8 "pidof diag >/dev/null" && break; key ccp_back 1; done
-sleep 3; shot 2_home; until_guest 5 "pidof diag >/dev/null" && ok "it runs" || bad "it does not run: $(gx "tail -5 $LL")"
-jog 6; key ccp_push 2; shot 3_dongle; jog 1; key ccp_push 5; shot 4_demo
-jog -8; key ccp_push 20; shot 5_scan
-key ccp_push 2; shot 6_module; key ccp_back; key ccp_back; key ccp_home 3; shot 7_away
-gx "ps -eo pid,user,stat,rss,args | grep '[g]80apps/diag'"
-until_guest 5 "pidof AppBtPhone >/dev/null" && ok "the phone app is there" || bad "the phone app is gone"
-gx "ls -lR /navi/Documents/diag; tail -3 /navi/Documents/diag/last_session.txt" | head -14
+sleep 2; key ccp_push 1; shot 2_home; until_guest 5 "pidof diag >/dev/null" && ok "it runs" || bad "it does not run: $(gx "tail -5 $LL")"      # push: I'm a passenger
+p0=$(gx "pidof AppBtPhone")
+jog 6; key ccp_push 1; shot 3_dongle; key ccp_push 5; shot 4_found; key ccp_push 6; shot 5_connected
+jog -8; key ccp_push 8; shot 6_scan; key ccp_push 2; shot 7_module
+gx "ps -eo pid,user,stat,rss,args | grep -E '[g]80apps/diag|[A]ppBtPhone' | cut -c1-60"
+key ccp_home 4; shot 8_away; sleep 8
+p1=$(gx "pidof AppBtPhone; ps -eo stat,args | grep '[A]ppBtPhone' | cut -c1"); [ "$(echo $p1)" = "$(echo $p0) S" ] && ok "HOME: the phone app runs again, the same process" || bad "the phone app: $p0, then $p1"
+gx "ls -lR /navi/Documents/diag; tail -3 /navi/Documents/diag/last_session.txt" | head -16
 u1=$(gx "cut -d' ' -f1 /proc/uptime")
 python3 -c "import sys; sys.exit(not float(sys.argv[2]) > float(sys.argv[1]))" "$u0" "$u1" && ok "no restart ($u0 -> $u1 s)" || bad "the unit restarted ($u0 -> $u1)"
 gx "tail -n +$((n0 + 1)) $L | grep -aiE 'btphone|watchdog|kick|not respond|deadlock' | tail -25" >"$EV/unit_log.txt"

@@ -24,8 +24,8 @@ Bluetooth LE ("for iPhone") does not work: the car's module speaks classic Bluet
 
 ## Not proven yet
 
-**It has not been in a car.** The Bluetooth commands come from the factory software and are tested against a stand-in
-([docs/BLUETOOTH.md](docs/BLUETOOTH.md)). While Diagnostics is on screen it uses the Bluetooth module alone: the phone's calls and
+**It has not been in a car.** The Bluetooth commands come from the factory software and are tested against a stand-in,
+also in the emulator with the unit's real phone app ([docs/BLUETOOTH.md](docs/BLUETOOTH.md)). While Diagnostics is on screen it uses the Bluetooth module alone: the phone's calls and
 music by Bluetooth pause, and come back when you leave the app.
 
 ## What it does not do

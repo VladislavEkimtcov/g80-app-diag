@@ -1,8 +1,8 @@
 /* dg_bt.c: a serial link to the dongle through the head unit's own Bluetooth module (LGIT BC8311).
  *
  * The module takes AT commands on /dev/ttyPCH0, which the factory phone app (AppBtPhone) holds open. Two readers would steal bytes
- * from each other, so the phone app is paused (SIGSTOP) while we use the line. It must never stay paused:
- *   - a guardian process of our own holds a pipe; when the engine ends for any reason, or is silent for 20 s, it wakes the phone app;
+ * from each other, so the phone app is paused while we use the line. It must never stay paused:
+ *   - a guardian process holds it, and lets go when the engine ends for any reason or is silent for 20 s;
  *   - the engine gives the line back when the app leaves the screen, a call comes in, or the link is lost;
  *   - every start of the engine wakes a phone app that is found paused.
  * We never change the settings of the line, the module, or any other paired device. Commands and formats: docs/BLUETOOTH.md. */
@@ -18,6 +18,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/ioctl.h>
+#ifdef __linux__
+#include <sys/ptrace.h>
+#endif
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -69,45 +72,132 @@ void dg_bt_rescue(void)
     if (p > 1 && (proc_state(p) == 'T' || getenv("G80_DIAG_PHONE_PID"))) kill((pid_t)p, SIGCONT);
 }
 
-static int guardian(long phone)     /* returns the write end of its pipe, -1 on error */
+/* Holding the phone app. AppBtPhone treats every signal it can catch as a crash, SIGCONT too: it writes a log line and ends, and the
+ * car starts it again. So it is not stopped with SIGSTOP but held with ptrace, thread by thread, and let go without any signal.
+ * (macOS, for the tests: plain signals.) */
+#ifdef __linux__
+#define MAXTHREAD 128
+static struct { pid_t t[MAXTHREAD]; int n; } held;
+
+static int stopped(pid_t t, int ms)     /* waits until an attached thread has stopped; other signals on their way are passed on */
 {
-    int fd[2];
-    if (pipe(fd) != 0) return -1;
+    for (int st; ms > 0; ms -= 5) {
+        pid_t r = waitpid(t, &st, __WALL | WNOHANG);
+        if (r < 0 || (r == t && !WIFSTOPPED(st))) return -1;       /* it ended */
+        if (r == t && WSTOPSIG(st) == SIGSTOP) return 0;
+        if (r == t) ptrace(PTRACE_CONT, t, NULL, (void *)(long)WSTOPSIG(st));
+        usleep(5000);
+    }
+    return -1;
+}
+
+static void let_go(long phone)
+{
+    (void)phone;
+    while (held.n > 0) ptrace(PTRACE_DETACH, held.t[--held.n], NULL, NULL);
+}
+
+static int hold(long phone)
+{
+    char p[64];
+    snprintf(p, sizeof p, "/proc/%ld/task", phone);
+    for (int found = 1, round = 0; found && round < 20; round++) {      /* until no thread is new */
+        DIR *d = opendir(p);
+        found = 0;
+        if (!d) return -1;
+        for (struct dirent *e; (e = readdir(d));) {
+            pid_t t = (pid_t)atoi(e->d_name);
+            int k = 0;
+            while (k < held.n && held.t[k] != t) k++;
+            if (t <= 0 || k < held.n) continue;
+            if (held.n == MAXTHREAD) { closedir(d); return -1; }
+            if (ptrace(PTRACE_ATTACH, t, NULL, NULL) != 0) {
+                if (errno == ESRCH) continue;       /* it has just ended */
+                closedir(d);
+                return -1;
+            }
+            found = 1;
+            if (stopped(t, 1000) == 0) held.t[held.n++] = t;
+            else if (kill(t, 0) == 0 && t == phone) { closedir(d); return -1; }
+        }
+        closedir(d);
+    }
+    return held.n ? 0 : -1;
+}
+#else
+static void let_go(long phone) { kill((pid_t)phone, SIGCONT); }
+static int hold(long phone) { return kill((pid_t)phone, SIGSTOP); }
+#endif
+
+/* The guardian: a process that does nothing but hold the phone app, and lets it go when the engine says so, ends for any reason, or is
+ * silent for 20 s. Returns 0 when the phone app is held. */
+static int guardian(dg_bt *b, long phone)
+{
+    int in[2], back[2];
+    if (pipe(in) != 0) return -1;
+    if (pipe(back) != 0) { close(in[0]); close(in[1]); return -1; }
     pid_t engine = getpid(), k = fork();
-    if (k < 0) { close(fd[0]); close(fd[1]); return -1; }
     if (k == 0) {
         pid_t g = fork();       /* a grandchild: nobody has to wait for it */
         if (g != 0) _exit(g < 0 ? 1 : 0);
         setsid();
-        for (int i = 0; i < 256; i++) if (i != fd[0]) close(i);
+        for (int i = 0; i < 256; i++) if (i != in[0] && i != back[1]) close(i);
         signal(SIGTERM, SIG_IGN);
         signal(SIGHUP, SIG_IGN);
         signal(SIGPIPE, SIG_IGN);
-        for (;;) {
-            struct pollfd p = { fd[0], POLLIN, 0 };
-            char b[64];
+        int ok = hold(phone) == 0;
+        if (write(back[1], ok ? "+" : "-", 1) != 1) ok = 0;
+        while (ok) {
+            struct pollfd p = { in[0], POLLIN, 0 };
+            char t[64];
             int r = poll(&p, 1, 20000);
             if (r < 0 && errno == EINTR) continue;
             if (r > 0) {
-                ssize_t n = read(fd[0], b, sizeof b);
+                ssize_t n = read(in[0], t, sizeof t);
                 if (n > 0 || (n < 0 && errno == EINTR)) continue;
             } else kill(engine, SIGKILL);       /* hung */
-            kill((pid_t)phone, SIGCONT);
-            _exit(0);
+            break;
         }
+        let_go(phone);
+        _exit(0);
     }
-    close(fd[0]);
+    close(in[0]);
+    close(back[1]);
     int st = 1;
-    while (waitpid(k, &st, 0) < 0 && errno == EINTR) { }
-    if (!WIFEXITED(st) || WEXITSTATUS(st)) { close(fd[1]); return -1; }
-    fcntl(fd[1], F_SETFD, FD_CLOEXEC);
-    fcntl(fd[1], F_SETFL, O_NONBLOCK);
-    return fd[1];
+    if (k > 0) while (waitpid(k, &st, 0) < 0 && errno == EINTR) { }
+    struct pollfd p = { back[0], POLLIN, 0 };
+    char c = '-';
+    if (k < 0 || !WIFEXITED(st) || WEXITSTATUS(st) || poll(&p, 1, 8000) != 1 || read(back[0], &c, 1) != 1 || c != '+') {
+        close(in[1]);
+        close(back[0]);
+        usleep(100000);
+        if (proc_state(phone) == 'T') kill((pid_t)phone, SIGCONT);
+        return -1;
+    }
+    fcntl(in[1], F_SETFD, FD_CLOEXEC);
+    fcntl(back[0], F_SETFD, FD_CLOEXEC);
+    fcntl(in[1], F_SETFL, O_NONBLOCK);
+    b->guard = in[1];
+    b->guard_back = back[0];
+    return 0;
+}
+
+static void guardian_end(dg_bt *b)      /* returns when the phone app runs again */
+{
+    struct pollfd p = { b->guard_back, POLLIN, 0 };
+    char c;
+    if (b->guard < 0) return;
+    close(b->guard);
+    while (poll(&p, 1, 2000) == 1 && read(b->guard_back, &c, 1) > 0) { }
+    close(b->guard_back);
+    b->guard = b->guard_back = -1;
+    usleep(20000);
+    if (proc_state(b->phone) == 'T') kill((pid_t)b->phone, SIGCONT);    /* somebody killed the guardian: better a restart than a dead phone */
 }
 
 void dg_bt_beat(dg_bt *b)
 {
-    if (b->guard >= 0 && b->state != DG_BT_NONE) { ssize_t r = write(b->guard, ".", 1); (void)r; }
+    if (b->guard >= 0 && b->state != DG_BT_NONE && write(b->guard, ".", 1) < 0 && errno == EPIPE) b->lost = 1;
 }
 
 /* ---------------------------------------------------------------- reading the module */
@@ -238,7 +328,7 @@ int dg_bt_open(dg_bt *b, char *err, size_t n)
 {
     const char *dev = getenv("G80_DIAG_UART");      /* tests */
     memset(b, 0, sizeof *b);
-    b->fd = b->guard = b->p = -1;
+    b->fd = b->guard = b->guard_back = b->p = -1;
     long phone = find_phone();
     if (phone <= 1) { snprintf(err, n, "The car's Bluetooth is not ready yet. Try again in a minute."); return -1; }
     b->fd = open(dev ? dev : "/dev/ttyPCH0", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
@@ -249,15 +339,9 @@ int dg_bt_open(dg_bt *b, char *err, size_t n)
         quiet = ioctl(b->fd, FIONREAD, &k) == 0 && k > 0 ? 0 : quiet + 1;
         usleep(50000);
     }
-    b->guard = guardian(phone);
-    if (b->guard < 0) { close(b->fd); b->fd = -1; snprintf(err, n, "The app could not start its safety process."); return -1; }
+    if (guardian(b, phone) != 0) { close(b->fd); b->fd = -1; snprintf(err, n, "The phone app cannot be paused."); return -1; }
     b->phone = phone;
     b->state = DG_BT_OPEN;
-    if (kill((pid_t)phone, SIGSTOP) != 0) {
-        snprintf(err, n, "The phone app cannot be paused (%s).", strerror(errno));
-        dg_bt_close(b, 1);
-        return -1;
-    }
     usleep(50000);
     int r = at(b, "AT&LPBD", 2500);
     if (r != 1) r = at(b, "AT&LPBD", 2500);     /* the first one may have met the end of an old command */
@@ -278,10 +362,9 @@ void dg_bt_close(dg_bt *b, int quick)
         if (at(b, c, quick ? 250 : 1000) == 1)
             for (uint64_t end = dg_now() + (quick ? 250 : 1500); b->state == DG_BT_LINKED && dg_now() < end;) if (fill(b, 100) < 0) break;
     }
-    if (b->phone > 1) kill((pid_t)b->phone, SIGCONT);
+    guardian_end(b);
     if (b->fd >= 0) close(b->fd);
-    if (b->guard >= 0) close(b->guard);     /* the guardian wakes the phone app once more and ends */
-    b->fd = b->guard = b->p = -1;
+    b->fd = b->p = -1;
     b->phone = 0;
     b->state = DG_BT_NONE;
     b->nin = b->nrx = 0;
