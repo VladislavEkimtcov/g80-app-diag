@@ -46,6 +46,23 @@ build_host() {
     echo "host: $out/$APP"
 }
 
+build_guest() {   # the test tools for the emulator: build/guest/
+    local out="$D/build/guest" f s objs
+    mkdir -p "$out/obj"
+    for f in t_elm t_engine; do
+        objs=()
+        for s in "tests/$f" dg_engine dg_bt dg_elm dg_sim dg_proto; do
+            case "$f $s" in "t_elm dg_engine"|"t_elm dg_bt"|"t_elm dg_elm") continue ;; esac
+            # shellcheck disable=SC2046
+            xcc -c "$D/$s.c" -I"$D" -o "$out/obj/$f-${s##*/}.o" $("$SDK/flags.sh" target-cflags)
+            objs+=("$out/obj/$f-${s##*/}.o")
+        done
+        # shellcheck disable=SC2046
+        xlink "$out/$f" "${objs[@]}" -- $("$SDK/flags.sh" target-xlibs)
+    done
+    cp "$D/tests/fake_module.py" "$D/tests/emulator_guest.py" "$out/"
+}
+
 build_tests() {   # small programs for test.sh
     local out="$D/build/host/$APP"
     # shellcheck disable=SC2046
@@ -58,6 +75,7 @@ build_tests() {   # small programs for test.sh
 }
 
 case "$what" in
+    guest) build_guest ;;
     tests) build_host; build_tests ;;
     target) build_target ;;
     host) build_host ;;

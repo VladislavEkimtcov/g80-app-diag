@@ -6,7 +6,9 @@
 The factory phone app is played by a child process that reads the same pty: whatever it reads while it should be paused is written to
 <dir>/stolen. <dir>/log has the commands. t_elm is the demo dongle (dg_sim.c) as a filter. Scenarios: pin (the dongle wants 9876), full, noserial, busy
 (first connect fails), call (rings during the session), drop (link lost during the session), dead (module silent), old (an ELM that knows no FC commands),
-prompt (PIN question from another device in the middle)."""
+prompt (PIN question from another device in the middle), blockread (the phone app sits in a blocking read, as the real one does).
+Also runs on the car's old Python 2 (tests/emulator_guest.py)."""
+import fcntl
 import os
 import pty
 import random
@@ -26,12 +28,14 @@ name = os.ttyname(s)
 phone = os.fork()
 if phone == 0:          # the phone app: reads whatever comes (not with a blocking read: macOS finishes that one after a SIGSTOP, Linux does not)
     os.close(m)
-    os.set_blocking(s, False)
+    if "blockread" not in sc:
+        fcntl.fcntl(s, fcntl.F_SETFL, fcntl.fcntl(s, fcntl.F_GETFL) | os.O_NONBLOCK)
     while True:
-        select.select([s], [], [], 0.05)
+        if "blockread" not in sc:
+            select.select([s], [], [], 0.05)
         try:
             b = os.read(s, 4096)
-        except BlockingIOError:
+        except OSError:
             continue
         with open(d + "/stolen", "ab") as f:
             f.write(b)
@@ -47,7 +51,7 @@ rnd = random.Random(3)
 
 
 def send(t, wait=0.0):
-    later.append((time.time() + wait, t if isinstance(t, bytes) else ("\r\n" + t + "\r\n").encode()))
+    later.append((time.time() + wait, ("\r\n" + t + "\r\n").encode()))
 
 
 def add_pair():
@@ -74,7 +78,7 @@ def command(c):
     elif c.startswith("AT&BDI=0"):
         send("OK")
     elif c.startswith("AT&PAIRQ="):
-        g = re.fullmatch(r'AT&PAIRQ=I1,(\d+),"(\d+)"', c)
+        g = re.match(r'AT&PAIRQ=I1,(\d+),"(\d+)"$', c)
         send("OK" if g else "ERROR:1003")
         if g:
             if "prompt" in sc:
@@ -152,7 +156,7 @@ def bye(*_):
 
 signal.signal(signal.SIGTERM, bye)
 buf = b""
-end = time.time() + 100
+end = time.time() + 240
 while time.time() < end:
     r, _, _ = select.select([m, elm.stdout], [], [], 0.005)
     if m in r:
@@ -162,11 +166,11 @@ while time.time() < end:
     while state["out"] and state["linked"]:     # in pieces of any size, with a line of its own between them now and then
         k = rnd.randint(1, 60)
         b, state["out"] = state["out"][:k], state["out"][k:]
-        send(b'\r\n&SPRX:%d,"' % len(b) + b + b'"\r\n')
+        later.append((time.time(), ('\r\n&SPRX:%d,"' % len(b)).encode() + b + b'"\r\n'))
         if rnd.random() < 0.1:
             send("+CIEV:5,4")
     while buf:
-        g = re.match(rb'AT&SPTX=(\d+),"', buf)
+        g = re.match(br'AT&SPTX=(\d+),"', buf)
         if g:
             n = int(g.group(1))
             if len(buf) < g.end() + n + 2:
