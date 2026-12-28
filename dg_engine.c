@@ -1,0 +1,727 @@
+/* dg_engine.c: the engine process. Orders come in as lines, results go out as lines; a new order ends the running one.
+ *
+ * in:  search | pair <inq> <addr> <name> <pin|auto> | connect <addr> <name> | usb | demo | release | forget <addr>
+ *      scan | clear <hdr|all> | live <page> | one <signal> | ready | info | check | stop
+ * out: see send() calls; the app reads them in diag.c on_event() */
+#include "dg_engine.h"
+#include "dg_io.h"
+#include "dg_signals.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <glob.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { L_NONE, L_BT, L_USB, L_DEMO };
+static struct {
+    int ctl, link, ufd, quit;
+    char dir[400];
+    char in[2048]; size_t nin;
+    dg_bt bt;
+    dg_io io;
+    dg_elm elm;
+    dg_sim sim; char simout[8192]; size_t nsim; uint64_t simat;
+    int proto[DG_NMOD];         /* how each module answered in the last scan; 0 unknown, -1 silent */
+    FILE *trace, *report; long traced; uint64_t t0;
+} E;
+
+uint64_t dg_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+static int order_waits(void) { return E.quit || memchr(E.in, '\n', E.nin) != NULL; }
+
+static void read_orders(int ms)
+{
+    struct pollfd p = { E.ctl, POLLIN, 0 };
+    if (poll(&p, 1, ms) <= 0) return;
+    ssize_t n = read(E.ctl, E.in + E.nin, sizeof E.in - 1 - E.nin);
+    if (n > 0) E.nin += (size_t)n;
+    else if (n == 0 || (errno != EINTR && errno != EAGAIN)) E.quit = 1;     /* the app is gone */
+}
+
+int dg_wait(int fd, int ms)
+{
+    if (order_waits()) return DG_EABORT;
+    struct pollfd p[2] = { { E.ctl, POLLIN, 0 }, { fd, POLLIN, 0 } };
+    int r = poll(p, fd >= 0 ? 2 : 1, ms);
+    if (r > 0 && p[0].revents) { read_orders(0); if (order_waits()) return DG_EABORT; }
+    return r > 0 && fd >= 0 && p[1].revents ? 1 : 0;
+}
+
+void dg_trace(const char *dir, const void *b, size_t n)
+{
+    if (!E.trace || E.traced > 4000000) return;
+    const char *s = b;
+    E.traced += fprintf(E.trace, "%7.2f %s ", (double)(dg_now() - E.t0) / 1000.0, dir);
+    for (size_t i = 0; i < n; i++) if (s[i] != '\n' || i + 1 < n) fputc(s[i] == '\r' || s[i] == '\n' ? '|' : (unsigned char)s[i] < 32 ? '.' : s[i], E.trace);
+    fputc('\n', E.trace);
+    E.traced += (long)n + 1;
+}
+
+__attribute__((format(printf, 1, 2)))
+static void out(const char *f, ...)     /* one line to the app; tabs separate */
+{
+    char b[1024];
+    va_list v;
+    va_start(v, f);
+    int n = vsnprintf(b, sizeof b - 1, f, v);
+    va_end(v);
+    if (n < 0) return;
+    if ((size_t)n > sizeof b - 2) n = (int)sizeof b - 2;
+    b[n++] = '\n';
+    for (int k = 0; k < n;) {
+        ssize_t w = write(E.ctl, b + k, (size_t)(n - k));
+        if (w > 0) { k += (int)w; continue; }
+        if (w < 0 && (errno == EAGAIN || errno == EINTR)) { struct pollfd p = { E.ctl, POLLOUT, 0 }; if (poll(&p, 1, 2000) > 0) continue; }
+        E.quit = 1;
+        return;
+    }
+}
+
+/* ---------------------------------------------------------------- other lines to a dongle */
+static int fd_write(dg_io *io, const void *b, size_t n)
+{
+    const char *p = b;
+    (void)io;
+    while (n) {
+        ssize_t w = write(E.ufd, p, n);
+        if (w > 0) { p += w; n -= (size_t)w; }
+        else if (w < 0 && (errno == EAGAIN || errno == EINTR)) { struct pollfd q = { E.ufd, POLLOUT, 0 }; if (poll(&q, 1, 2000) <= 0) return DG_ELOST; }
+        else return DG_ELOST;
+    }
+    return 0;
+}
+
+static int fd_read(dg_io *io, void *b, size_t max, int ms)
+{
+    (void)io;
+    int r = dg_wait(E.ufd, ms);
+    if (r < 0) return r;
+    if (r == 0) return DG_ETIME;
+    ssize_t n = read(E.ufd, b, max);
+    return n > 0 ? (int)n : n < 0 && (errno == EAGAIN || errno == EINTR) ? DG_ETIME : DG_ELOST;
+}
+
+static int sim_write(dg_io *io, const void *b, size_t n)
+{
+    (void)io;
+    E.nsim += dg_sim_feed(&E.sim, b, n, E.simout + E.nsim, sizeof E.simout - E.nsim);
+    E.simat = dg_now() + (getenv("G80_DIAG_FAST") ? 0 : 35);     /* about as fast as a good dongle */
+    return 0;
+}
+
+static int sim_read(dg_io *io, void *b, size_t max, int ms)
+{
+    (void)io;
+    uint64_t end = dg_now() + (uint64_t)ms;
+    for (;;) {
+        uint64_t now = dg_now();
+        if (E.nsim && now >= E.simat) {
+            size_t n = E.nsim < max ? E.nsim : max;
+            memcpy(b, E.simout, n);
+            memmove(E.simout, E.simout + n, E.nsim - n);
+            E.nsim -= n;
+            return (int)n;
+        }
+        if (now >= end) return DG_ETIME;
+        uint64_t t = E.nsim ? E.simat - now : end - now;
+        if (dg_wait(-1, t > 500 ? 500 : (int)t) == DG_EABORT) return DG_EABORT;
+    }
+}
+
+/* ---------------------------------------------------------------- the link */
+static void drop(int quick)
+{
+    if (E.link == L_USB && E.ufd >= 0) close(E.ufd);
+    E.ufd = -1;
+    if (E.bt.state != DG_BT_NONE) dg_bt_close(&E.bt, quick);
+    E.link = L_NONE;
+    if (E.trace) { fclose(E.trace); E.trace = NULL; }
+}
+
+static void trace_open(const char *name)
+{
+    char p[500];
+    if (E.trace) fclose(E.trace);
+    snprintf(p, sizeof p, "%s/%s", E.dir, name);
+    E.trace = fopen(p, "w");
+    E.traced = 0;
+    E.t0 = dg_now();
+}
+
+/* After any error: tells the app, and gives everything back when the link is gone. Returns 1 if r was an error. */
+static int gone(int r)
+{
+    if (r != DG_ELOST) return r < 0 && r != DG_EDENY;
+    int call = E.bt.call;
+    drop(0);
+    out("lost\t%s", call ? "call" : "link");
+    return 1;
+}
+
+static void fail(const char *code, const char *msg) { out("fail\t%s\t%s", code, msg); }
+
+static int bt_up(void)
+{
+    char err[160];
+    if (E.bt.state != DG_BT_NONE) return 0;
+    if (E.link) drop(0);
+    if (!E.trace) trace_open("last_session.txt");
+    out("busy\tPausing the phone's Bluetooth");
+    if (dg_bt_open(&E.bt, err, sizeof err) == 0) return 0;
+    drop(1);
+    fail("module", err);
+    return -1;
+}
+
+static void hello(const char *name, const char *addr)   /* steps 4 and 5, for every kind of line */
+{
+    dg_msg m;
+    out("step\t4\trun\tChecking the dongle");
+    int r = dg_elm_open(&E.elm, &E.io);
+    if (r != DG_OK) {
+        if (gone(r)) { if (r == DG_ELOST) return; }
+        out("step\t4\tfail\t");
+        drop(0);
+        if (r != DG_EABORT) fail("adapter", "It is connected, but it does not answer like an OBD dongle (ELM327).");
+        return;
+    }
+    out("step\t4\tok\t%s", E.elm.adapter);
+    out("step\t5\trun\tTalking to the car");
+    r = dg_ask(&E.elm, 0x7E0, "0100", &m, DG_READ);
+    if (r == 0) { dg_wait(-1, 400); r = dg_ask(&E.elm, 0x7E0, "0100", &m, DG_READ); }
+    if (r < 0 && gone(r) && r == DG_ELOST) return;
+    out("step\t5\t%s\t", r == 1 ? "ok" : "fail");
+    memset(E.proto, 0, sizeof E.proto);
+    out("linked\t%s\t%s\t%s\t%s\t%d", name, addr, E.elm.adapter, E.elm.volt, r == 1);
+}
+
+static void serial_link(int p, const char *addr, const char *name, int known)
+{
+    int why, r;
+    if (!known) {
+        out("step\t2\trun\tLooking for its serial line");
+        r = dg_bt_has_serial(&E.bt, p);
+        if (gone(r)) { if (r == DG_ELOST) return; if (r == DG_EABORT) { drop(0); return; } }
+        if (r == 0) { out("step\t2\tfail\t"); drop(0); fail("noserial", "This device has no serial line, so it cannot be used here. A dongle for Android or Windows is the right kind."); return; }
+    }
+    out("step\t2\tok\t");
+    out("step\t3\trun\tConnecting");
+    r = dg_bt_connect(&E.bt, p, &why);
+    if (r == -1) r = dg_bt_connect(&E.bt, p, &why);
+    if (r != 0) {
+        char t[200];
+        if (r == DG_ELOST) { gone(r); return; }
+        out("step\t3\tfail\t");
+        drop(0);
+        if (r == DG_EABORT) return;
+        snprintf(t, sizeof t, "No connection (%d). Unplug the dongle, plug it in again, and try once more. If it still fails, turn Bluetooth off on your phone.", r == -1 ? why : r);
+        fail("connect", t);
+        return;
+    }
+    out("step\t3\tok\t");
+    E.link = L_BT;
+    E.io = (dg_io){ dg_bt_write, dg_bt_read, &E.bt };
+    hello(name, addr);
+}
+
+static int place_of(const char *addr, int *count)
+{
+    dg_btdev d[8];
+    int n = dg_bt_paired(&E.bt, d, 8);
+    *count = n;
+    for (int i = 0; i < n; i++) if (!strcmp(d[i].addr, addr)) return d[i].idx;
+    return n < 0 && n != DG_EIO ? n : -1;
+}
+
+static void on_found(const dg_btdev *d) { out("dev\t%d\t%s\t%d\t%d\t%s", d->idx, d->addr, d->likely, d->cod, d->name); }
+static void on_code(const char *c) { out("code\t%s", c); }
+
+static void do_search(void)
+{
+    if (bt_up()) return;
+    out("searching");
+    int r = dg_bt_search(&E.bt, 20, on_found);
+    if (gone(r) && r == DG_ELOST) return;
+    out("devend\t%d", r == DG_OK);
+}
+
+static void do_pair(int inq, const char *addr, const char *name, const char *pin)
+{
+    int n;
+    if (bt_up()) return;
+    out("step\t1\trun\tPairing");
+    int p = place_of(addr, &n);
+    if (p < -1) { gone(p); return; }
+    if (p < 0) {
+        if (n >= 5) { out("step\t1\tfail\t"); drop(0); fail("full", "The car already knows five Bluetooth devices. Delete one in the car's Bluetooth settings, then try again."); return; }
+        int autopin = !strcmp(pin, "auto");
+        p = dg_bt_pair(&E.bt, inq, addr, autopin ? "1234" : pin, on_code);
+        if (p == -1 && autopin) p = dg_bt_pair(&E.bt, inq, addr, "0000", on_code);
+        if (p == DG_ELOST) { gone(p); return; }
+        if (p == DG_EABORT) { drop(0); return; }
+        if (p == DG_ETIME || p == DG_EIO) p = place_of(addr, &n);     /* it may be paired all the same */
+        if (p < 0) {
+            out("step\t1\tfail\t");
+            if (p == -1) out("pin\t%d\t%s\t%s", inq, addr, name);
+            else { drop(0); fail("pair", "Pairing did not work. Unplug the dongle, plug it in again, and search again."); }
+            return;
+        }
+    }
+    out("step\t1\tok\t");
+    out("paired\t%s\t%s", addr, name);
+    serial_link(p, addr, name, 0);
+}
+
+static void do_connect(const char *addr, const char *name)
+{
+    int n;
+    if (bt_up()) return;
+    out("step\t1\trun\tFinding %s", name);
+    int p = place_of(addr, &n);
+    if (p < -1) { gone(p); return; }
+    if (p < 0) { out("step\t1\tfail\t"); drop(0); fail("unknown", "The car does not know this dongle any more. Search for it again."); return; }
+    out("step\t1\tok\t");
+    serial_link(p, addr, name, 1);
+}
+
+static void do_forget(const char *addr)
+{
+    int n, had = E.bt.state != DG_BT_NONE;
+    if (bt_up()) return;
+    int p = place_of(addr, &n);
+    if (p >= 0) dg_bt_unpair(&E.bt, p);
+    if (!had) drop(0);
+    out("forgot\t%s", addr);
+}
+
+static void do_usb(void)
+{
+    static const struct { speed_t s; const char *n; } B[] = { { B115200, "115200" }, { B38400, "38400" }, { B9600, "9600" } };
+    const char *t = getenv("G80_DIAG_USB");
+    glob_t g;
+    drop(0);
+    trace_open("last_session.txt");
+    memset(&g, 0, sizeof g);
+    if (!t && glob("/dev/ttyUSB*", 0, NULL, &g) == 0 && g.gl_pathc) t = g.gl_pathv[0];
+    out("step\t3\trun\tOpening the USB cable");
+    E.ufd = t ? open(t, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC) : -1;
+    if (!g.gl_pathv) memset(&g, 0, sizeof g);
+    if (E.ufd < 0) { if (g.gl_pathc) globfree(&g); fail("usb", "No USB OBD cable found. The car knows FTDI cables only."); return; }
+    if (g.gl_pathc) globfree(&g);
+    E.link = L_USB;
+    E.io = (dg_io){ fd_write, fd_read, NULL };
+    for (size_t i = 0; i < sizeof B / sizeof B[0]; i++) {
+        struct termios o;
+        if (tcgetattr(E.ufd, &o) == 0) { cfmakeraw(&o); o.c_cflag |= CLOCAL | CREAD; cfsetispeed(&o, B[i].s); cfsetospeed(&o, B[i].s); tcsetattr(E.ufd, TCSANOW, &o); }
+        tcflush(E.ufd, TCIOFLUSH);
+        char b[64];
+        if (E.io.write(&E.io, "ATI\r", 4)) break;
+        for (int k = 0; k < 4; k++) {
+            int r = E.io.read(&E.io, b, sizeof b, 400);
+            if (r == DG_EABORT) { drop(0); return; }
+            if (r > 0 && memchr(b, '>', (size_t)r)) { out("step\t3\tok\t"); hello("USB cable", "usb"); return; }
+        }
+    }
+    drop(0);
+    fail("usb", "The USB cable does not answer.");
+}
+
+static void do_demo(void)
+{
+    drop(0);
+    trace_open("last_session.txt");
+    dg_sim_init(&E.sim);
+    E.sim.engine = getenv("G80_DIAG_ENGINE") != NULL;
+    E.nsim = 0;
+    E.link = L_DEMO;
+    E.io = (dg_io){ sim_write, sim_read, NULL };
+    hello("Demo car", "demo");
+}
+
+/* ---------------------------------------------------------------- the car */
+static int ask(int hdr, const char *req, dg_msg *m, int mode)
+{
+    if (!E.link) return DG_ELOST;
+    int r = dg_ask(&E.elm, hdr, req, m, mode);
+    if (E.report && r >= 0) {
+        fprintf(E.report, "%03X %-8s %s", (unsigned)hdr, req, r ? "" : m->error ? "error" : m->pending ? "busy" : "-");
+        for (size_t i = 0; r && i < m->n; i++) fprintf(E.report, "%02X", m->d[i]);
+        fputc('\n', E.report);
+    }
+    return r;
+}
+
+/* One module, in the way of the car's own scanner: UDS 19 02 (0D powertrain, 0C the others), else KWP 18 00 FF 00. No sessions. */
+static int scan_module(int i)       /* 0, or an error that ends the scan */
+{
+    const dg_module *o = &DG_MODULES[i];
+    dg_msg m;
+    dg_dtc t[64];
+    int n = -1, r, spoke = 0, k = 0;
+    r = ask(o->hdr, o->pt ? "19020D" : "19020C", &m, DG_READ);
+    if (r == 0 && (o->pt || E.proto[i] > 0)) r = ask(o->hdr, o->pt ? "19020D" : "19020C", &m, DG_READ);
+    if (r < 0) return r;
+    if (r == 1) { spoke = 1; n = dg_dtcs(m.d, m.n, o->hdr, t, 64); if (n >= 0) E.proto[i] = DG_DTC_UDS; }
+    if (n < 0) {
+        if ((r = ask(o->hdr, "1800FF00", &m, DG_READ)) < 0) return r;
+        if (r == 1) { spoke = 1; n = dg_dtcs(m.d, m.n, o->hdr, t, 64); if (n >= 0) E.proto[i] = DG_DTC_KWP; }
+    }
+    if (n > 0) k = n;
+    if (o->pt) {
+        static const char *const Q[] = { "03", "07", "0A" };
+        for (int j = 0; j < 3; j++) {
+            dg_dtc u[32];
+            if ((r = ask(o->hdr, Q[j], &m, DG_READ)) < 0) return r;
+            if (r != 1) continue;
+            spoke = 1;
+            int c = dg_dtcs(m.d, m.n, o->hdr, u, 32);
+            if (c < 0) continue;
+            if (n < 0) { n = 0; E.proto[i] = DG_DTC_OBD; }
+            for (int a = 0; a < c; a++) {
+                int b = 0;
+                while (b < k && strncmp(t[b].code, u[a].code, 5)) b++;
+                if (b < k) t[b].flags |= u[a].flags;
+                else if (k < 64) t[k++] = u[a];
+            }
+        }
+    }
+    for (int a = 0; a < k; a++) out("dtc\t%d\t%s\t%d\t%d\t%d", i, t[a].code, t[a].status, t[a].flags, t[a].proto);
+    if (!spoke) E.proto[i] = -1;
+    out("mod\t%d\t%s\t%d", i, n >= 0 ? "ok" : spoke ? "nocodes" : "silent", k);
+    return 0;
+}
+
+static void do_scan(int only)
+{
+    for (int i = 0; i < DG_NMOD; i++) {
+        if (only >= 0 && i != only) continue;
+        out("prog\t%d\t%d\t%s", i, DG_NMOD, DG_MODULES[i].name);
+        out("start\t%d", i);
+        int r = scan_module(i);
+        if (r < 0) { if (r == DG_ETIME || r == DG_EIO) { out("mod\t%d\terror\t0", i); continue; } if (!gone(r) || r == DG_EABORT) out("scanend\t0"); return; }
+    }
+    out("scanend\t1");
+}
+
+static int still(void)      /* 1: ignition on, engine off, car not moving; 0 no; < 0 error */
+{
+    dg_msg m;
+    int r = ask(0x7E0, "010C", &m, DG_READ);
+    if (r != 1 || m.n < 4 || m.d[0] != 0x41) return r < 0 ? r : 0;
+    int rpm = m.d[2] << 8 | m.d[3];
+    r = ask(0x7E0, "010D", &m, DG_READ);
+    if (r != 1 || m.n < 3 || m.d[0] != 0x41) return r < 0 ? r : 0;
+    return rpm == 0 && m.d[2] == 0;
+}
+
+static void do_clear(int only)
+{
+    dg_msg m;
+    int r = still();
+    if (r < 0) { if (!gone(r)) return; if (r != DG_ELOST) fail("clear", "The car did not answer. Nothing was cleared."); return; }
+    if (!r) { fail("clear", "Codes can be cleared only with the ignition on and the engine off. Nothing was cleared."); return; }
+    int obd = 0;
+    for (int i = 0; i < DG_NMOD; i++) {
+        if ((only >= 0 && i != only) || E.proto[i] <= 0) continue;
+        const dg_module *o = &DG_MODULES[i];
+        out("prog\t%d\t%d\t%s", i, DG_NMOD, o->name);
+        r = ask(o->hdr, o->pt ? "04" : E.proto[i] == DG_DTC_KWP ? "14FF00" : "14FFFFFF", &m, DG_CLEAR);
+        if (r < 0) { if (r == DG_ETIME || r == DG_EIO) { out("clr\t%d\t0\tno answer", i); continue; } gone(r); return; }
+        int ok = r == 1 && m.d[0] != 0x7F;
+        out("clr\t%d\t%d\t%s", i, ok, ok ? "" : r == 1 ? dg_nrc(m.d[2]) : "no answer");
+        obd |= o->pt;
+    }
+    if (dg_wait(-1, 1500) == DG_EABORT) return;     /* modules need a moment to test again */
+    out("clearend\t%d", obd);
+    do_scan(only);
+}
+
+/* live values: the requests of one page (or of one value) in turn, until the next order */
+static void do_live(int page, int one)
+{
+    int dead[DG_NSIG], ask_at[DG_NSIG], n = 0;
+    dg_msg m;
+    memset(dead, 0, sizeof dead);
+    for (int i = 0; i < DG_NSIG; i++) {
+        const dg_signal *s = &DG_SIGNALS[i];
+        if (one >= 0 ? i != one : s->page != page) continue;
+        int k = 0;
+        while (k < n && (DG_SIGNALS[ask_at[k]].hdr != s->hdr || strcmp(DG_SIGNALS[ask_at[k]].req, s->req))) k++;
+        if (k == n) ask_at[n++] = i;
+    }
+    for (int round = 0;; round++) {
+        int alive = 0;
+        for (int k = 0; k < n; k++) {
+            const dg_signal *q = &DG_SIGNALS[ask_at[k]];
+            if (dead[k] >= 2 && round % 20) continue;       /* not there: ask again only now and then */
+            int r = ask(q->hdr, q->req, &m, DG_READ);
+            if (r < 0 && r != DG_ETIME && r != DG_EIO) { gone(r); return; }
+            int good = 0;
+            for (int i = 0; i < DG_NSIG; i++) {
+                const dg_signal *s = &DG_SIGNALS[i];
+                double v;
+                if (s->hdr != q->hdr || strcmp(s->req, q->req) || (one >= 0 ? i != one : s->page != page)) continue;
+                if (r == 1 && dg_value(s, m.d, m.n, &v)) { out("v\t%d\t%.6g", i, v); good = 1; }
+                else out("n\t%d", i);
+            }
+            dead[k] = r == 1 && m.d[0] != 0x7F ? 0 : dead[k] + 1;
+            alive |= dead[k] < 2;
+            (void)good;
+        }
+        out("round\t%d", round);
+        if (dg_wait(-1, alive ? (one >= 0 ? 20 : 60) : 1500) == DG_EABORT) return;
+    }
+}
+
+static int number(int hdr, const char *req, int bytes, int *v)      /* 1 and the number after SID + PID */
+{
+    dg_msg m;
+    int r = ask(hdr, req, &m, DG_READ), h = !strncmp(req, "02", 2) ? 3 : 2;
+    if (r != 1) return r;
+    if (m.d[0] == 0x7F || m.n < (size_t)(h + bytes)) return 0;
+    *v = 0;
+    for (int i = 0; i < bytes; i++) *v = *v << 8 | m.d[h + i];
+    return 1;
+}
+
+static int do_ready(void)
+{
+    static const char *const CONT[] = { "Misfire", "Fuel system", "Components" };
+    static const char *const MON[] = { "Catalyst", "Heated catalyst", "Evaporative system", "Secondary air", NULL, "Oxygen sensors", "Oxygen sensor heaters", "EGR / variable valves" };
+    static const struct { const char *req, *name; int bytes; } K[] = { { "0121", "mil_km", 2 }, { "0131", "clr_km", 2 }, { "0130", "warmups", 1 } };
+    dg_msg m;
+    int v, r = ask(0x7E0, "0101", &m, DG_READ);
+    if (r < 0) return r;
+    if (r != 1 || m.n < 6 || m.d[0] != 0x41) { out("readyend\t0"); return 0; }
+    const uint8_t *d = m.d + 2;
+    out("mil\t%d\t%d", d[0] >> 7, d[0] & 127);
+    for (int i = 0; i < 3; i++) if (d[1] >> i & 1) out("mon\t%s\t%d", CONT[i], !(d[1] >> (i + 4) & 1));
+    for (int i = 0; i < 8; i++) if (MON[i] && (d[2] >> i & 1)) out("mon\t%s\t%d", MON[i], !(d[3] >> i & 1));
+    for (int i = 0; i < 3; i++) {
+        if ((r = number(0x7E0, K[i].req, K[i].bytes, &v)) < 0) return r;
+        if (r) out("kv\t%s\t%d", K[i].name, v);
+    }
+    /* freeze frame 0: what the engine was doing when the first emissions code was stored */
+    if ((r = number(0x7E0, "020200", 2, &v)) < 0) return r;
+    if (r && v) {
+        static const struct { const char *req; int bytes, mul, div, add; dg_unit u; const char *name; } F[] = {
+            { "020C00", 2, 1, 4, 0, DG_U_RPM, "Engine speed" }, { "020D00", 1, 1, 1, 0, DG_U_KMH, "Vehicle speed" },
+            { "020500", 1, 1, 1, -40, DG_U_C, "Coolant" }, { "020400", 1, 100, 255, 0, DG_U_PCT, "Engine load" } };
+        char c[6];
+        dg_dtc_name(v >> 8, v & 255, c);
+        out("frz\t%s", c);
+        for (size_t i = 0; i < 4; i++) {
+            if ((r = number(0x7E0, F[i].req, F[i].bytes, &v)) < 0) return r;
+            if (r) out("frv\t%s\t%d\t%.4g", F[i].name, (int)F[i].u, (double)v * F[i].mul / F[i].div + F[i].add);
+        }
+    }
+    out("readyend\t1");
+    return 0;
+}
+
+static void ascii(const uint8_t *d, size_t n, char *o, size_t max)    /* the readable part, spaces kept single */
+{
+    size_t k = 0;
+    for (size_t i = 0; i < n && k + 1 < max; i++) {
+        int c = d[i] > 32 && d[i] < 127 ? d[i] : ' ';
+        if (c == ' ' && (!k || o[k - 1] == ' ')) continue;
+        o[k++] = (char)c;
+    }
+    while (k && o[k - 1] == ' ') k--;
+    o[k] = 0;
+}
+
+static int do_info(void)
+{
+    static const struct { const char *req, *key; } V[] = { { "0902", "VIN" }, { "0904", "Engine software" }, { "0906", "Software check number" } };
+    dg_msg m;
+    char t[128];
+    int r;
+    for (size_t i = 0; i < 3; i++) {
+        if ((r = ask(0x7E0, V[i].req, &m, DG_READ)) < 0) return r;
+        if (r != 1 || m.d[0] == 0x7F || m.n < 4) continue;
+        if (i == 2) { t[0] = 0; for (size_t j = 3; j < m.n && j < 7; j++) snprintf(t + strlen(t), 4, "%02X", m.d[j]); }
+        else ascii(m.d + 3, m.n - 3, t, sizeof t);
+        if (t[0]) out("id\t-1\t%s\t%s", V[i].key, t);
+    }
+    for (int i = 0; i < DG_NMOD; i++) {
+        static const char *const Q[] = { "22F100", "22F187", "22F195" };
+        static const char *const N[] = { "Version", "Part number", "Software" };
+        if (E.proto[i] < 0) continue;
+        out("prog\t%d\t%d\t%s", i, DG_NMOD, DG_MODULES[i].name);
+        int any = 0;
+        for (int j = 0; j < 3; j++) {
+            r = ask(DG_MODULES[i].hdr, Q[j], &m, DG_READ);
+            if (r == DG_ETIME || r == DG_EIO) break;
+            if (r < 0) return r;
+            if (r == 0 && !any) break;
+            any = 1;
+            if (r != 1 || m.d[0] == 0x7F || m.n < 4) continue;
+            ascii(m.d + 3, m.n - 3, t, sizeof t);
+            if (strlen(t) > 2) out("id\t%d\t%s\t%s", i, N[j], t);
+        }
+        if (any) out("there\t%d", i);
+    }
+    out("infoend");
+    return 0;
+}
+
+/* The car check: everything this app can read, once, into one file, plus which addresses answer. Reading only. */
+static void do_check(void)
+{
+    static const char *const IDS[] = { "22F100", "22F110", "22F187", "22F188", "22F18B", "22F18C", "22F191", "22F193", "22F195", "22F1A0", "1A80", "1A87", "2100", "2101", "2102", "2103", "2104", "2105", "2106" };
+    char p[500], name[40];
+    dg_msg m;
+    int r = still(), alive[128], n = 0;
+    if (r < 0) { gone(r); return; }
+    if (!r) { fail("check", "The car check needs the ignition on and the engine off."); return; }
+    for (int i = 1; i < 1000; i++) {
+        snprintf(name, sizeof name, "car_check_%03d.txt", i);
+        snprintf(p, sizeof p, "%s/%s", E.dir, name);
+        if (access(p, F_OK) != 0) break;
+    }
+    E.report = fopen(p, "w");
+    if (!E.report) { fail("check", "The report cannot be written to the card."); return; }
+    fprintf(E.report, "Diagnostics car check. Module, request, answer (- none). Dongle: %s, %s V\n", E.elm.adapter, E.elm.volt);
+#define STEP(k, t) do { fprintf(E.report, "\n== %s\n", t); fflush(E.report); out("chk\t%d\t%s", k, t); } while (0)
+#define TRY(x) do { r = (x); if (r < 0 && r != DG_ETIME && r != DG_EIO) goto end; } while (0)
+    STEP(1, "Fault codes in every module");
+    for (int i = 0; i < DG_NMOD; i++) { out("prog\t%d\t%d\t%s", i, DG_NMOD, DG_MODULES[i].name); out("start\t%d", i); TRY(scan_module(i)); }
+    STEP(2, "Vehicle and module versions");
+    TRY(do_info());
+    TRY(do_ready());
+    STEP(3, "All live values");
+    for (int i = 0; i < DG_NSIG; i++) {
+        int k = 0;
+        while (k < i && (DG_SIGNALS[k].hdr != DG_SIGNALS[i].hdr || strcmp(DG_SIGNALS[k].req, DG_SIGNALS[i].req))) k++;
+        out("prog\t%d\t%d\t%s", i, DG_NSIG, DG_PAGE_NAME[DG_SIGNALS[i].page]);
+        if (k == i) TRY(ask(DG_SIGNALS[i].hdr, DG_SIGNALS[i].req, &m, DG_READ));
+    }
+    STEP(4, "Looking for more modules");
+    for (int h = 0x700; h < 0x7F8; h++) {
+        if (h & 8) continue;        /* those are the answers' ids */
+        out("prog\t%d\t%d\t%03X", h - 0x700, 0xF8, (unsigned)h);
+        TRY(ask(h, "3E00", &m, DG_READ));
+        if (r == 1) alive[n++] = h;
+    }
+    STEP(5, "Versions of all modules found");
+    for (int i = 0; i < n; i++)
+        for (size_t j = 0; j < sizeof IDS / sizeof IDS[0]; j++) {
+            out("prog\t%d\t%d\t%03X", i, n, (unsigned)alive[i]);
+            TRY(ask(alive[i], IDS[j], &m, DG_READ));
+        }
+    fprintf(E.report, "\n== Complete: %d modules answered\n", n);
+    r = 0;
+end:
+    if (r < 0) fprintf(E.report, "\n== Stopped (%d)\n", r);
+    fflush(E.report);
+    fsync(fileno(E.report));
+    fclose(E.report);
+    E.report = NULL;
+    if (r < 0 && r != DG_ETIME && r != DG_EIO) { if (r == DG_EABORT || !gone(r)) out("checkend\t0\t%d\t%s", n, name); return; }
+    out("checkend\t1\t%d\t%s", n, name);
+}
+
+/* ---------------------------------------------------------------- orders */
+static void order(char *l)
+{
+    char *f[6] = { l, "", "", "", "", "" };
+    int n = 1, r = 0;
+    for (char *p = l; *p && n < 6; p++) if (*p == '\t') { *p = 0; f[n++] = p + 1; }
+    if (!strcmp(f[0], "search")) do_search();
+    else if (!strcmp(f[0], "pair")) do_pair(atoi(f[1]), f[2], f[3], f[4]);
+    else if (!strcmp(f[0], "connect")) do_connect(f[1], f[2]);
+    else if (!strcmp(f[0], "forget")) do_forget(f[1]);
+    else if (!strcmp(f[0], "usb")) do_usb();
+    else if (!strcmp(f[0], "demo")) do_demo();
+    else if (!strcmp(f[0], "release")) { drop(!strcmp(f[1], "quick")); out("released"); }
+    else if (!strcmp(f[0], "stop")) out("stopped");
+    else if (!E.link) out("lost\tlink");
+    else if (!strcmp(f[0], "scan")) do_scan(f[1][0] ? atoi(f[1]) : -1);
+    else if (!strcmp(f[0], "clear")) do_clear(strcmp(f[1], "all") ? atoi(f[1]) : -1);
+    else if (!strcmp(f[0], "live")) do_live(atoi(f[1]), -1);
+    else if (!strcmp(f[0], "one")) do_live(-1, atoi(f[1]));
+    else if (!strcmp(f[0], "ready")) r = do_ready();
+    else if (!strcmp(f[0], "info")) r = do_info();
+    else if (!strcmp(f[0], "check")) do_check();
+    if (r < 0 && !(r == DG_EABORT) && !(gone(r) && r == DG_ELOST)) fail("car", "The car did not answer.");
+}
+
+static void engine(void)
+{
+    uint64_t idle = dg_now();
+    dg_bt_rescue();
+    while (!E.quit) {
+        char *e = memchr(E.in, '\n', E.nin);
+        if (e) {
+            char l[512];
+            size_t k = (size_t)(e - E.in);
+            snprintf(l, sizeof l, "%.*s", (int)k, E.in);
+            memmove(E.in, e + 1, E.nin - k - 1);
+            E.nin -= k + 1;
+            order(l);
+            idle = dg_now();
+            continue;
+        }
+        if (E.nin >= sizeof E.in - 1) E.nin = 0;
+        read_orders(E.bt.state != DG_BT_NONE ? 300 : 1000);
+        if (E.bt.state != DG_BT_NONE && !order_waits()) {       /* a call, or the dongle is gone */
+            char b[256];
+            dg_io io = { NULL, NULL, &E.bt };
+            int r = dg_bt_read(&io, b, sizeof b, 0);
+            dg_bt_beat(&E.bt);
+            if (E.bt.call || r == DG_ELOST) gone(DG_ELOST);
+            /* nobody is there: 90 s in a list of dongles, 10 min connected without an order */
+            else if (dg_now() - idle > (E.link == L_BT ? 600000u : 90000u)) { drop(0); out("lost\tidle"); }
+        }
+    }
+    drop(1);
+}
+
+int dg_engine_start(const char *dir)
+{
+    int s[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, s) != 0) return -1;
+    pid_t k = fork();
+    if (k < 0) { close(s[0]); close(s[1]); return -1; }
+    if (k == 0) {
+        /* Out of the app's process group: the launcher kills that at once, and we still have to say goodbye to the dongle and
+         * wake the phone app (half a second). We end when the app's socket closes. */
+        setsid();
+        signal(SIGPIPE, SIG_IGN);
+        signal(SIGHUP, SIG_IGN);
+        signal(SIGTERM, SIG_IGN);
+        close(s[0]);
+        if (s[1] != 3) close(3);        /* the launcher's line belongs to the app */
+        memset(&E, 0, sizeof E);
+        E.ctl = s[1];
+        E.ufd = -1;
+        E.bt.fd = E.bt.guard = -1;
+        E.io.ctx = &E.bt;
+        fcntl(E.ctl, F_SETFD, FD_CLOEXEC);
+        snprintf(E.dir, sizeof E.dir, "%s", dir);
+        mkdir(E.dir, 0755);
+        engine();
+        _exit(0);
+    }
+    close(s[1]);
+    fcntl(s[0], F_SETFD, FD_CLOEXEC);
+    fcntl(s[0], F_SETFL, O_NONBLOCK);
+    return s[0];
+}

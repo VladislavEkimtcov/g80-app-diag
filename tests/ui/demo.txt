@@ -1,0 +1,105 @@
+parked 1
+shot 00_home
+key jog press 6
+key push press
+expect-title Dongle
+shot 01_dongle
+key jog press 1
+key push press
+expect-title Connecting
+wait 200
+shot 02_steps
+wait 3000
+expect-title Start
+shot 03_home_linked
+key jog press -8
+key push press
+expect-title Health scan
+wait 1000
+shot 04_scan_running
+wait 9000
+shot 05_scan
+key push press
+expect-title Module
+shot 06_module
+key push press
+expect-title Fault code
+shot 07_code
+key back press
+key back press
+key jog press 3
+key push press
+expect-title Clear codes?
+shot 08_confirm
+key jog press 1
+key push press
+expect-title Health scan
+wait 500
+shot 08b_clearing
+wait 15000
+shot 09_cleared
+key back press
+expect-title Start
+key right press
+key push press
+expect-title Live data
+shot 10_live
+key push press
+wait 1500
+shot 11_page
+key push press
+expect-title Graph
+wait 9000
+shot 12_graph
+key back press
+key back press
+key jog press 8
+key push press
+expect-title Tires
+wait 1500
+shot 13_tires
+key back press
+key back press
+expect-title Start
+key jog press 2
+key push press
+expect-title Emissions check
+wait 4000
+shot 14_ready
+key back press
+key right press
+key push press
+expect-title Vehicle
+wait 6000
+shot 15_info
+key back press
+key right press
+key push press
+expect-title Reports
+shot 16_reports
+key push press
+expect-title Report
+shot 17_report
+key back press
+key back press
+key jog press 2
+key push press
+expect-title Car check
+wait 200
+shot 18_check
+wait 60000
+shot 19_check_done
+key back press
+key right press
+key push press
+expect-title Settings
+shot 20_settings
+key jog press 1
+key push press
+expect-title About
+shot 21_about
+key back press
+key back press
+key left press
+parked 0
+shot 22_moving

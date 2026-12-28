@@ -1,0 +1,14 @@
+parked 1
+key push press
+key push press
+wait 6000
+expect-title Search
+shot 50_no_module
+key back press
+expect-title Dongle
+key back press
+expect-title Start
+key jog press 7
+parked 0
+key push press
+expect-title Start

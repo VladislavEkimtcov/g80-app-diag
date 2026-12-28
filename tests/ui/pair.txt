@@ -1,0 +1,58 @@
+parked 1
+key push press
+expect-title Dongle
+key push press
+expect-title Search
+wait 100
+shot 30_search
+wait 2000
+shot 31_found
+key push press
+expect-title Connecting
+wait 200
+shot 32_pairing
+wait 3000
+expect-title PIN
+shot 33_pin
+key jog press 9
+key push press
+key jog press 8
+key push press
+key right press
+key left press
+key jog press -3
+key push press
+key jog press 6
+shot 34_pin_entered
+key push press
+key push press
+expect-title Connecting
+wait 400
+shot 35_steps
+wait 6000
+expect-title Health scan
+wait 9000
+shot 36_scan
+key back press
+expect-title Start
+bg
+wait 500
+fg
+expect-title Start
+key jog press 6
+key push press
+expect-title Dongle
+shot 37_known
+key push press
+expect-title Dongle
+shot 38_saved
+key push press
+expect-title Connecting
+wait 4000
+expect-title Start
+shot 39_again
+key push press
+expect-title Dongle
+key jog press 1
+wait 100
+shot 40_connected

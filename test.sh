@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# test.sh: every host test, those that do not depend on each other at the same time, then the target build. Exit 0 = all pass.
+#   t_proto      what may be sent, ISO-TP, fault codes, every decoder against answers of a real car
+#   test_bt.py   the engine against a stand-in for the Bluetooth module: pairing, faults, and that the phone app always wakes
+#   run_ui.sh    the screens, by dial: the demo car, the pairing wizard, a silent module. Screenshots: build/host/diag/ui_*/run
+set -uo pipefail
+D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export G80_PLATFORM="${G80_PLATFORM:-$D/../g80-platform}"
+B="$D/build/host/diag"
+exec 3<&-   # never hand an inherited fd 3 (the launcher protocol) to the app under test
+cd "$D" || exit 1
+"$D/build.sh" tests >/dev/null || exit 1
+L="$B/logs"; rm -rf "$L"; mkdir -p "$L"
+names=(); pids=()
+job() { local n="$1"; shift; { SECONDS=0; "$@"; r=$?; echo "$SECONDS s" >"$L/$n.time"; exit $r; } >"$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
+job proto "$B/t_proto"
+job tables python3 tools/make_tables.py --check
+job bluetooth python3 tests/test_bt.py "$B"
+job ui_demo tests/run_ui.sh demo "$B/ui_demo"
+job ui_pair tests/run_ui.sh pair "$B/ui_pair" pin
+job ui_broken tests/run_ui.sh broken "$B/ui_broken" dead
+job target "$D/build.sh" target
+rc=0
+for i in "${!pids[@]}"; do
+    if wait "${pids[$i]}"; then echo "ok    ${names[$i]} ($(cat "$L/${names[$i]}.time"))"; else echo "FAIL  ${names[$i]}"; cat "$L/${names[$i]}"; rc=1; fi
+done
+[ $rc = 0 ] && echo "test.sh: all passed"
+exit $rc

@@ -1,0 +1,30 @@
+Diagnostics uses these works:
+
+1. OBDb/Genesis-G80 (https://github.com/OBDb/Genesis-G80), commit 00a664b700448cdb8653d6c185efb34227548387.
+   Signal definitions and recorded answers. Licence: Creative Commons Attribution-ShareAlike 4.0 International,
+   https://creativecommons.org/licenses/by-sa/4.0/. Changes: a selection, renamed for the screen, turned into C tables.
+   vendor/obdb_g80_v3.json, tests/captures/g80_2018.json, dg_signals.h and dg_sim_data.h stay under that licence.
+
+2. dtc-database (https://github.com/Wal33D/dtc-database): the texts of the generic fault codes (data/dtc.txt).
+
+MIT License
+
+Copyright (c) 2024 Wal33D (Waleed Judah)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
