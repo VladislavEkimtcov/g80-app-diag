@@ -1,4 +1,4 @@
-/* dg_bt.c: the dongle by Bluetooth, through the launcher (g80-platform spec 30 section 13, launcher 1.15.0).
+/* dg_bt.c: the dongle by Bluetooth, through the launcher (g80-platform spec 30 section 13, launcher 1.16.0).
  *
  * The launcher pauses the phone, talks to the car's Bluetooth module and gives the phone back when this app leaves the screen, a call comes
  * in or anything dies. Here is only the asking: "bt" lines go out and come in through the app process (diag.c), and the
@@ -74,7 +74,7 @@ static int ask(dg_bt *b, int ms, char *r, size_t max, const char *cmd, const cha
 int dg_bt_open(dg_bt *b, char *err, size_t n)
 {
     static const struct { const char *why, *text; } W[] = {
-        { "launcher", "This needs a newer version of Apps on the car (1.15.0)." },
+        { "launcher", "This needs a newer version of Apps on the car (1.16.0)." },
         { "phone", "The car's Bluetooth is not ready yet. Try again in a minute." },
         { "call", "A call is on. Try again after it." },
         { "module", "The Bluetooth module does not answer." },
