@@ -54,7 +54,7 @@ build_guest() {   # the demo dongle for the emulator: build/guest/t_elm
         xcc -c "$D/$s.c" -I"$D" -o "$out/obj/${s##*/}.o"
         objs+=("$out/obj/${s##*/}.o")
     done
-    xlink "$out/t_elm" "${objs[@]}" -- m
+    xlink "$out/t_elm" "${objs[@]}" -- rt
 }
 
 build_tests() {   # small programs for test.sh
