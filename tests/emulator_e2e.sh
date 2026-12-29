@@ -32,7 +32,7 @@ jog -8; key ccp_push 8; shot 6_scan; key ccp_push 2; shot 7_module
 gx "ps -eo pid,user,stat,rss,args | grep -E '[g]80apps/diag|[A]ppBtPhone' | cut -c1-60"
 key ccp_home 4; shot 8_away; sleep 8
 p1=$(gx "pidof AppBtPhone; ps -eo stat,args | grep '[A]ppBtPhone' | cut -c1"); [ "$(echo $p1)" = "$(echo $p0) S" ] && ok "HOME: the phone app runs again, the same process" || bad "the phone app: $p0, then $p1"
-gx "ls -lR /navi/Documents/diag; tail -3 /navi/Documents/diag/last_session.txt" | head -16
+gx "ls -lR /navi/Documents/diag; tail -3 /navi/Documents/diag/session_*.txt" | head -16
 u1=$(gx "cut -d' ' -f1 /proc/uptime")
 python3 -c "import sys; sys.exit(not float(sys.argv[2]) > float(sys.argv[1]))" "$u0" "$u1" && ok "no restart ($u0 -> $u1 s)" || bad "the unit restarted ($u0 -> $u1)"
 gx "grep -a diag $LL | tail -8"

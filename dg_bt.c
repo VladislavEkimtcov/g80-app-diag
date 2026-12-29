@@ -1,4 +1,4 @@
-/* dg_bt.c: the dongle by Bluetooth, through the launcher (g80-platform spec 30 section 13, launcher 1.16.0).
+/* dg_bt.c: the dongle by Bluetooth, through the launcher (g80-platform spec 30 section 13, launcher 1.18.1).
  *
  * The launcher pauses the phone, talks to the car's Bluetooth module and gives the phone back when this app leaves the screen, a call comes
  * in or anything dies. Here is only the asking: "bt" lines go out and come in through the app process (diag.c), and the
@@ -47,7 +47,9 @@ void dg_bt_event(dg_bt *b, const char *l)
         b->state = DG_BT_NONE;
     } else if (!strcmp(l, "lost")) {
         if (b->state == DG_BT_LINKED) { b->state = DG_BT_OPEN; b->over = 1; snprintf(b->why, sizeof b->why, "link"); }
-    } else if (!strncmp(l, "found ", 6)) { if (b->found && !device(l + 6, &d)) b->found(&d); }
+    } else if (!strncmp(l, "found ", 6)) {
+        if (b->found && !device(l + 6, &d)) { b->found(&d); if (b->want[0] && !strcmp(b->want, d.addr)) b->seen = 1; }
+    } else if (!strncmp(l, "device ", 7)) { if (b->found && !device(l + 7, &d)) b->found(&d); }
     else if (!strncmp(l, "code ", 5)) { if (b->code) b->code(l + 5); }
     else if (!strncmp(l, "done ", 5)) snprintf(b->done, sizeof b->done, "%s", l + 5);
 }
@@ -63,18 +65,19 @@ static int ask(dg_bt *b, int ms, char *r, size_t max, const char *cmd, const cha
     dg_bt_say(t);
     int stop = 0;
     for (uint64_t end = dg_now() + (uint64_t)ms; dg_now() < end;) {
-        if (!stop && dg_wait(-1, 200) == DG_EABORT) { stop = 1; dg_bt_say("cancel"); end = dg_now() + 4000; }
+        if (!stop && dg_wait(-1, 200) == DG_EABORT) { stop = 1; dg_bt_say("cancel"); end = dg_now() + 5000; }
+        if (!stop && b->seen) { stop = 2; dg_bt_say("cancel"); end = dg_now() + 5000; }
         if (stop) dg_events(100);
         if (b->state == DG_BT_NONE) return DG_ELOST;
-        if (!strncmp(b->done, cmd, k) && b->done[k] == ' ') { snprintf(r, max, "%s", b->done + k + 1); return stop ? DG_EABORT : DG_OK; }
+        if (!strncmp(b->done, cmd, k) && b->done[k] == ' ') { snprintf(r, max, "%s", b->done + k + 1); return stop == 1 ? DG_EABORT : DG_OK; }
     }
-    return stop ? DG_EABORT : DG_ETIME;
+    return stop == 1 ? DG_EABORT : DG_ETIME;
 }
 
 int dg_bt_open(dg_bt *b, char *err, size_t n)
 {
     static const struct { const char *why, *text; } W[] = {
-        { "launcher", "This needs a newer version of Apps on the car (1.16.0)." },
+        { "launcher", "This needs a newer version of Apps on the car (1.18.1)." },
         { "phone", "The car's Bluetooth is not ready yet. Try again in a minute." },
         { "call", "A call is on. Try again after it." },
         { "module", "The Bluetooth module does not answer." },
@@ -98,14 +101,30 @@ void dg_bt_close(dg_bt *b)
     b->state = DG_BT_NONE;
 }
 
-int dg_bt_search(dg_bt *b, int secs, void (*found)(const dg_btdev *))
+/* One look around. want: stop as soon as this address is there ("" = none). DG_OK; DG_EIO: the module did not search. */
+int dg_bt_search(dg_bt *b, int secs, const char *want, void (*found)(const dg_btdev *))
 {
     char r[40], a[8];
     snprintf(a, sizeof a, "%d", secs);
+    snprintf(b->want, sizeof b->want, "%s", want);
+    b->seen = 0;
     b->found = found;
-    int k = ask(b, secs * 1000 + 12000, r, sizeof r, "search", a);
+    int k = ask(b, secs * 1000 + 55000, r, sizeof r, "search", a);     /* the names come after the time is over */
+    int seen = b->seen;
     b->found = NULL;
-    return k ? k : strcmp(r, "ok") ? DG_EIO : DG_OK;
+    b->want[0] = 0;
+    b->seen = 0;
+    return k ? k : seen || !strcmp(r, "ok") ? DG_OK : DG_EIO;
+}
+
+/* What the car knows already, phones left out: found is called for each. */
+int dg_bt_known(dg_bt *b, void (*found)(const dg_btdev *))
+{
+    char r[40];
+    b->found = found;
+    int k = ask(b, 12000, r, sizeof r, "paired", "");
+    b->found = NULL;
+    return k;
 }
 
 int dg_bt_pair(dg_bt *b, const char *addr, const char *pin, void (*code)(const char *), char *r, size_t max)

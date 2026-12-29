@@ -18,7 +18,7 @@ A diagnostic app for a real car. `README.md` says what it does, `docs/BLUETOOTH.
 2. **Bluetooth goes through the launcher only** (g80-platform spec 30 section 13): this app never opens the module or touches the phone app.
    Every change to `dg_bt.c` or `dg_engine.c` needs `tests/test_bt.py`, and `tests/emulator_e2e.sh` before a release.
 3. A decoder needs a recorded answer from a car in `tests/captures`. No invented values, and no invented texts for unknown codes.
-4. Never commit reports, `last_session.txt`, `car_check_*.txt`, VINs, or addresses of real devices.
+4. Never commit reports, `session_*.txt`, `car_check_*.txt`, VINs, or addresses of real devices.
 
 ## 2. Build and test
 

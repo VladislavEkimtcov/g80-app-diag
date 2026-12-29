@@ -24,7 +24,7 @@ Bluetooth LE ("for iPhone") does not work: the car's module speaks classic Bluet
 
 ## Not proven yet
 
-**It has not been in a car.** The Bluetooth part is the launcher's (Apps 1.16.0 or newer, [docs/BLUETOOTH.md](docs/BLUETOOTH.md)) and is tested
+**It has not been in a car.** The Bluetooth part is the launcher's (Apps 1.18.1 or newer, [docs/BLUETOOTH.md](docs/BLUETOOTH.md)) and is tested
 against a stand-in for the car's module. While Diagnostics uses the dongle, the phone's calls and music by Bluetooth pause; they come back when you leave the app.
 
 ## What it does not do
@@ -33,7 +33,7 @@ No actuator tests, service routines (parking brake pad mode, steering angle cali
 key learning or module programming. The requests for these are not public, and a wrong guess can hurt the car. The app has one gate
 (`dg_allowed` in `dg_proto.c`) that refuses every service except reading and clearing codes, and a test that tries all others.
 
-Reports and the log `last_session.txt` contain your VIN. Look at them before you share them.
+Reports and the logs `session_*.txt` contain your VIN. Look at them before you share them.
 
 Build: `./test.sh && ./package.sh` (see [AGENTS.md](AGENTS.md)). Code: MIT. Vehicle data: OBDb, CC BY-SA 4.0; code texts: MIT
 ([data/NOTICE.txt](data/NOTICE.txt)). Not made or approved by Hyundai, Genesis or Mobis.

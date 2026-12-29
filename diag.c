@@ -55,7 +55,7 @@ static struct {
     /* dongle */
     int link, car, demo, relink, want; char lname[64], laddr[16], volt[16], adapter[48], busy[80];
     dongle saved[6]; int nsaved;
-    struct { dongle d; int inq, likely, cod; } dev[30]; int ndev, searching;
+    struct { dongle d; int inq, likely, cod; } dev[30]; int ndev, searching, looked, silent;
     struct { int state; char text[80]; } step[6];
     char failtext[240], showcode[12];
     int pininq; dongle pindev; int pin[4], pinpos;
@@ -357,7 +357,7 @@ static void on_event(char *l)
     } else if (IS("n") && a >= 0 && a < DG_NSIG) { if (!G.has[a]) G.has[a] = -1; }
     else if (IS("round")) { G.round = a; g80_redraw(G.a); }
     else if (IS("busy")) snprintf(G.busy, sizeof G.busy, "%s", f[1]);
-    else if (IS("searching")) { G.ndev = 0; G.searching = 2; G.busy[0] = 0; }
+    else if (IS("searching")) { G.ndev = 0; G.searching = 2; G.looked = G.silent = 0; G.busy[0] = 0; }
     else if (IS("dev")) {
         int k = 0;
         while (k < G.ndev && strcmp(G.dev[k].d.addr, f[2])) k++;
@@ -373,6 +373,7 @@ static void on_event(char *l)
             }
         }
     } else if (IS("devend")) G.searching = 0;
+    else if (IS("looked")) { G.looked = a; G.silent = atoi(f[2]); }
     else if (IS("step") && a >= 1 && a <= 5) {
         G.step[a].state = !strcmp(f[2], "run") ? 1 : !strcmp(f[2], "ok") ? 2 : 3;
         if (f[3][0]) snprintf(G.step[a].text, sizeof G.step[a].text, "%s", f[3]);
@@ -871,6 +872,17 @@ static void draw_dongle(cairo_t *cr)
     draw_rows(cr, y, H - y - 8);
 }
 
+static const char *search_text(void)        /* it goes on by itself: say what may help meanwhile */
+{
+    int dongle = 0;
+    for (int i = 0; i < G.ndev; i++) dongle |= G.dev[i].likely;
+    if (dongle) return "Pick your dongle";
+    if (!G.searching) return "Nothing found. Is the dongle plugged in and lit?";
+    if (G.silent > 1) return "The car's Bluetooth is busy. Trying again...";
+    static const char *const T[] = { "Searching...", "Still searching. Is the dongle plugged in and lit?", "Still searching. Close the OBD app on your phone: it hides the dongle." };
+    return T[G.looked < 1 ? 0 : G.looked % 4 < 2 ? 1 : 2];
+}
+
 static void draw_search(cairo_t *cr)
 {
     double cx = 190, cy = TOP + 200;
@@ -900,7 +912,7 @@ static void draw_search(cairo_t *cr)
     cairo_new_path(cr), cairo_arc(cr, cx, cy, 10, 0, 6.2832);
     cairo_fill(cr);
     g80_text_box(cr, G80_FONT_REGULAR, 32, 28, 24, TOP + 360, 330, 170, G80_ALIGN_CENTER, G.failtext[0] ? G80_COL_WARN : G80_COL_TEXT2,
-                 G.failtext[0] ? G.failtext : G.busy[0] && G.searching ? G.busy : G.searching ? (G.ndev ? "Pick your dongle" : "Searching...") : G.ndev ? "Pick your dongle" : "Nothing found. Is the dongle plugged in and lit?");
+                 G.failtext[0] ? G.failtext : G.busy[0] && G.searching ? G.busy : search_text());
     cairo_save(cr);     /* the list takes the right side */
     cairo_translate(cr, 372, 0);
     cairo_scale(cr, 1, 1);

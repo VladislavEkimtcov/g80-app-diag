@@ -174,12 +174,34 @@ static void drop(void)
     if (E.trace) { fclose(E.trace); E.trace = NULL; }
 }
 
+/* A log of its own for each session with a dongle or a cable: session_001.txt and up, the last KEEP stay. (One file for all was overwritten by
+ * the next try, and by the demo car, before anybody could read why the first one failed.) */
+#define KEEP 20
 static void trace_open(const char *name)
 {
     char p[500];
     if (E.trace) fclose(E.trace);
-    snprintf(p, sizeof p, "%s/%s", E.dir, name);
+    if (name) snprintf(p, sizeof p, "%s/%s", E.dir, name);
+    else {
+        glob_t g;
+        int n = 0;
+        memset(&g, 0, sizeof g);
+        snprintf(p, sizeof p, "%s/session_[0-9]*.txt", E.dir);
+        if (glob(p, 0, NULL, &g) == 0)
+            for (size_t i = 0; i < g.gl_pathc; i++) { int k = atoi(strrchr(g.gl_pathv[i], '/') + 9); if (k > n) n = k; }
+        n++;
+        for (size_t i = 0; i < g.gl_pathc; i++) if (atoi(strrchr(g.gl_pathv[i], '/') + 9) <= n - KEEP) unlink(g.gl_pathv[i]);
+        if (g.gl_pathv) globfree(&g);
+        snprintf(p, sizeof p, "%s/session_%03d.txt", E.dir, n);
+    }
     E.trace = fopen(p, "w");
+    if (E.trace) {
+        time_t t = time(NULL);
+        char w[40];
+        strftime(w, sizeof w, "%Y-%m-%d %H:%M:%S", localtime(&t));
+        fprintf(E.trace, "car clock %s\n", w);
+        setvbuf(E.trace, NULL, _IOLBF, 0);         /* also there when the power goes */
+    }
     E.traced = 0;
     E.t0 = dg_now();
 }
@@ -199,14 +221,14 @@ static int gone(int r)
     return 1;
 }
 
-static void fail(const char *code, const char *msg) { out("fail\t%s\t%s", code, msg); }
+static void fail(const char *code, const char *msg) { dg_trace("fail", msg, strlen(msg)); out("fail\t%s\t%s", code, msg); }
 
 static int bt_up(void)
 {
     char err[160];
     if (E.bt.state != DG_BT_NONE) return 0;
     if (E.link) drop();
-    if (!E.trace) trace_open("last_session.txt");
+    if (!E.trace) trace_open(NULL);
     out("busy\tPausing the phone's Bluetooth");
     int r = dg_bt_open(&E.bt, err, sizeof err);
     if (r == DG_OK) return 0;
@@ -258,7 +280,7 @@ static void serial_link(const char *addr, const char *name, int known)
         out("step\t3\tfail\t");
         drop();
         if (r == DG_EABORT) return;
-        snprintf(t, sizeof t, "No connection (%s). Unplug the dongle, plug it in again, and try once more. If it still fails, turn Bluetooth off on your phone.", w[0] ? w : "timeout");
+        snprintf(t, sizeof t, "No connection (%s). Unplug the dongle, plug it in again, and try once more. If it still fails, close the OBD app on your phone: a dongle talks to one device only.", w[0] ? w : "timeout");
         fail("connect", t);
         return;
     }
@@ -272,13 +294,43 @@ static void serial_link(const char *addr, const char *name, int known)
 static void on_found(const dg_btdev *d) { out("dev\t0\t%s\t%d\t%d\t%s", d->addr, d->likely, d->cod, d->name); }
 static void on_code(const char *c) { out("code\t%s", c); }
 
+#define ROUND_S 12
+#define SEARCH_MS 600000     /* then the person has walked away: the phone is paused all this time */
+
+/* Looks around again and again, until the person picks one or leaves: a dongle may be plugged in late, or be busy with a phone. */
 static void do_search(void)
 {
     if (bt_up()) return;
     out("searching");
-    int r = dg_bt_search(&E.bt, 20, on_found);
-    if (r == DG_ELOST) { gone(r); return; }
-    out("devend\t%d", r == DG_OK);
+    int r = dg_bt_known(&E.bt, on_found);
+    uint64_t end = dg_now() + SEARCH_MS;
+    for (int round = 1, bad = 0;; round++) {
+        if (r == DG_ELOST) { gone(r); return; }
+        if (r == DG_EABORT) return;
+        if (dg_now() > end) { out("devend"); return; }
+        uint64_t t = dg_now();
+        r = dg_bt_search(&E.bt, ROUND_S, "", on_found);
+        if (r == DG_ELOST || r == DG_EABORT) continue;
+        bad = r == DG_OK ? 0 : bad + 1;
+        out("looked\t%d\t%d", round, bad);
+        while (r != DG_EABORT && E.bt.state != DG_BT_NONE && dg_now() < t + 1500) r = dg_wait(-1, 200);     /* a module that answers at once: no hurry */
+        if (E.bt.state == DG_BT_NONE) r = DG_ELOST;
+    }
+}
+
+/* The module pairs only with what its last search has found. The person may have picked one of an earlier round: look until it is there again. */
+static int pair_now(const char *addr, const char *pin, char *w, size_t max)
+{
+    int r = dg_bt_pair(&E.bt, addr, pin, on_code, w, max);
+    for (uint64_t end = dg_now() + 90000; r == DG_OK && !strcmp(w, "unknown") && dg_now() < end;) {
+        out("step\t1\trun\tLooking for it again");
+        uint64_t t = dg_now();
+        r = dg_bt_search(&E.bt, ROUND_S, addr, on_found);
+        if (r == DG_EIO || r == DG_ETIME) r = DG_OK;
+        while (r == DG_OK && dg_now() < t + 1000) { r = dg_wait(-1, 200); if (E.bt.state == DG_BT_NONE) r = DG_ELOST; }
+        if (r == DG_OK) r = dg_bt_pair(&E.bt, addr, pin, on_code, w, max);
+    }
+    return r;
 }
 
 static void do_pair(const char *addr, const char *name, const char *pin)
@@ -286,7 +338,7 @@ static void do_pair(const char *addr, const char *name, const char *pin)
     char w[60] = "";
     if (bt_up()) return;
     out("step\t1\trun\tPairing");
-    int r = dg_bt_pair(&E.bt, addr, pin, on_code, w, sizeof w);
+    int r = pair_now(addr, pin, w, sizeof w);
     if (r == DG_ELOST) { gone(r); return; }
     if (r == DG_EABORT) { drop(); return; }
     if (strcmp(w, "ok")) {
@@ -294,7 +346,8 @@ static void do_pair(const char *addr, const char *name, const char *pin)
         if (!strcmp(w, "pin")) { out("pin\t0\t%s\t%s", addr, name); return; }
         drop();
         if (!strcmp(w, "full")) fail("full", "The car already knows five Bluetooth devices. Delete one in the car's Bluetooth settings, then try again.");
-        else fail("pair", "Pairing did not work. Unplug the dongle, plug it in again, and search again.");
+        else if (!strcmp(w, "unknown")) fail("pair", "The dongle is not there any more. A phone may be using it: close the app there (Torque and the like), then try again.");
+        else fail("pair", "Pairing did not work. Unplug the dongle, plug it in again, and try again.");
         return;
     }
     out("step\t1\tok\t");
@@ -324,7 +377,7 @@ static void do_usb(void)
     const char *t = getenv("G80_DIAG_USB");
     glob_t g;
     drop();
-    trace_open("last_session.txt");
+    trace_open(NULL);
     memset(&g, 0, sizeof g);
     if (!t && glob("/dev/ttyUSB*", 0, NULL, &g) == 0 && g.gl_pathc) t = g.gl_pathv[0];
     out("step\t3\trun\tOpening the USB cable");
@@ -353,7 +406,7 @@ static void do_usb(void)
 static void do_demo(void)
 {
     drop();
-    trace_open("last_session.txt");
+    trace_open("last_demo.txt");
     dg_sim_init(&E.sim);
     E.sim.engine = getenv("G80_DIAG_ENGINE") != NULL;
     E.nsim = 0;

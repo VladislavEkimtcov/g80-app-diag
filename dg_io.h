@@ -45,12 +45,14 @@ typedef struct {
     int over; char why[24];         /* it ended without us: call, screen, idle, link, ... */
     char done[160];                 /* the last answer */
     void (*found)(const dg_btdev *);
+    char want[16]; int seen;        /* a search ends as soon as this one is there */
     void (*code)(const char *);
 } dg_bt;
 void dg_bt_event(dg_bt *b, const char *line);       /* a line from the launcher, without its "bt " */
 int  dg_bt_open(dg_bt *b, char *err, size_t n);     /* DG_OK, DG_EABORT, or DG_EIO with a sentence in err */
 void dg_bt_close(dg_bt *b);                         /* the phone goes on */
-int  dg_bt_search(dg_bt *b, int secs, void (*found)(const dg_btdev *));
+int  dg_bt_search(dg_bt *b, int secs, const char *want, void (*found)(const dg_btdev *));
+int  dg_bt_known(dg_bt *b, void (*found)(const dg_btdev *));
 /* DG_OK and the launcher's word in r: ok, pin (wrong PIN), full, unknown, failed */
 int  dg_bt_pair(dg_bt *b, const char *addr, const char *pin, void (*code)(const char *), char *r, size_t max);
 int  dg_bt_has_serial(dg_bt *b, const char *addr);  /* 1 yes, 0 no, DG_E... */

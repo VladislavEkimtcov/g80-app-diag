@@ -86,7 +86,7 @@ class Bench:
         self.say("search")
         m = self.wait(r"^dev\t(\d+)\t" + OBD + r"\t1\t\d+\tOBDII$")
         assert state(self.phone) == "T", "the phone app must be paused while we use the line"
-        self.wait(r"^devend\t1")
+        self.wait(r"^looked\t\d+\t0")
         self.say(f"pair\t{m[1]}\t{OBD}\tOBDII\t{pin}")
 
     def close(self):
@@ -122,7 +122,7 @@ def normal():
     b.wait(r"^released")
     assert b.awake(2), "release must wake the phone app"
     assert "AT&BSCQ=P1,1,32" in b.log(), "our own link must be closed"
-    t = (b.d / "data/last_session.txt").read_text()
+    t = (b.d / "data/session_001.txt").read_text()
     assert "Some" not in t and "A4C3F0112233" not in t and "Mazda" not in t, "the trace names other people's devices"
     b.say(f"connect\t{OBD}\tOBDII")         # known now: no pairing, no search
     b.wait(r"^linked\t")
@@ -132,7 +132,7 @@ def normal():
 def slow_person():      # looks at the list for a while before picking; the engine idles with the line open
     b = Bench()
     b.say("search")
-    b.wait(r"^devend\t1")
+    b.wait(r"^looked\t\d+\t0")
     time.sleep(8)           # longer than the helper waits for a word of the launcher
     assert state(b.phone) == "T"
     b.say(f"pair\t1\t{OBD}\tOBDII\tauto")
@@ -220,7 +220,51 @@ def elsewhere():        # the launcher ends it: another screen in front
     b.br.say("quit")
     b.wait(r"^lost\tlink")
     b.say("search")
-    b.wait(r"^devend\t1")
+    b.wait(r"^looked\t\d+\t0")
+    b.close()
+
+
+def plugged_in_late():      # nothing, nothing, then it is there: the search goes on by itself, and is picked in the middle of a round
+    b = Bench("late")
+    b.say("search")
+    b.wait(r"^looked\t1\t0")
+    assert OBD not in b.text
+    b.wait(r"^looked\t2\t0")
+    assert OBD not in b.text
+    b.wait(r"^dev\t0\t" + OBD)
+    b.say(f"pair\t0\t{OBD}\tOBDII\tauto")
+    b.wait(r"^linked\t")
+    b.close()
+
+
+def comes_and_goes():       # picked while the running search has not seen it (yet): it is looked for, not given up
+    b = Bench("half", "hold")
+    b.say("search")
+    b.wait(r"^dev\t0\t" + OBD)
+    b.wait(r"^looked\t2\t0")
+    b.say(f"pair\t0\t{OBD}\tOBDII\tauto")
+    b.wait(r"^linked\t")
+    b.close()
+
+
+def logs():                 # a try keeps its log, whatever comes after it
+    b = Bench()
+    for i in range(3):
+        b.say("search")
+        b.wait(r"^looked\t1\t0")
+        b.say("release")
+        b.wait(r"^released")
+    b.say("demo")
+    b.wait(r"^linked\tDemo")
+    f = sorted(p.name for p in (b.d / "data").glob("*.txt"))
+    assert f == ["last_demo.txt", "session_001.txt", "session_002.txt", "session_003.txt"], f
+    assert "log search: 3 answers" in (b.d / "data/session_001.txt").read_text() or "search: 3 answers" in (b.d / "data/session_001.txt").read_text()
+    for i in range(4, 26):
+        (b.d / f"data/session_{i:03d}.txt").write_text("x")
+    b.say("search")
+    b.wait(r"^looked\t1\t0")
+    f = sorted(p.name for p in (b.d / "data").glob("session_*"))
+    assert f[0] == "session_007.txt" and f[-1] == "session_026.txt" and len(f) == 20, f
     b.close()
 
 
@@ -230,13 +274,13 @@ def changed_mind():     # a new order while it connects or searches
     b.wait(r"^searching")
     b.say("search")
     b.wait(r"^searching")
-    b.wait(r"^devend\t1")
+    b.wait(r"^looked\t\d+\t0")
     b.say(f"pair\t0\t{OBD}\tOBDII\tauto")
     b.wait(r"^step\t1\trun")
     b.say("release")
     b.wait(r"^released")
     b.say("search")
-    b.wait(r"^devend\t1")
+    b.wait(r"^looked\t\d+\t0")
     b.close()
 
 
@@ -255,7 +299,7 @@ def old_launcher():
     b.close()
 
 
-CASES = [slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
+CASES = [plugged_in_late, comes_and_goes, logs, slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
 with ThreadPoolExecutor(7) as ex:
     def one(f):
         t = time.time()
