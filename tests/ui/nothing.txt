@@ -1,0 +1,15 @@
+parked 1
+key push press
+expect-title Dongle
+key push press
+expect-title Search
+wait 500
+shot 60_starting
+wait 3400
+shot 61_tip
+wait 1700
+shot 62_tip
+wait 1700
+shot 63_tip
+key back press
+expect-title Dongle

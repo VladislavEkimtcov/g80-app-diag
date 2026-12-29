@@ -24,7 +24,7 @@ Bluetooth LE ("for iPhone") does not work: the car's module speaks classic Bluet
 
 ## Not proven yet
 
-**It has not been in a car.** The Bluetooth part is the launcher's (Apps 1.18.1 or newer, [docs/BLUETOOTH.md](docs/BLUETOOTH.md)) and is tested
+**It has not worked in a car yet.** The Bluetooth part is the launcher's (Apps 1.19.1 or newer: older ones cannot search, [docs/BLUETOOTH.md](docs/BLUETOOTH.md)) and is tested
 against a stand-in for the car's module. While Diagnostics uses the dongle, the phone's calls and music by Bluetooth pause; they come back when you leave the app.
 
 ## What it does not do

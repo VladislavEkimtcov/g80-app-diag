@@ -51,14 +51,14 @@ typedef struct {
 void dg_bt_event(dg_bt *b, const char *line);       /* a line from the launcher, without its "bt " */
 int  dg_bt_open(dg_bt *b, char *err, size_t n);     /* DG_OK, DG_EABORT, or DG_EIO with a sentence in err */
 void dg_bt_close(dg_bt *b);                         /* the phone goes on */
-int  dg_bt_search(dg_bt *b, int secs, const char *want, void (*found)(const dg_btdev *));
+int  dg_bt_search(dg_bt *b, int secs, const char *want, void (*found)(const dg_btdev *), int *why);
 int  dg_bt_known(dg_bt *b, void (*found)(const dg_btdev *));
-/* DG_OK and the launcher's word in r: ok, pin (wrong PIN), full, unknown, failed */
+/* DG_OK and the launcher's word in r: ok, pin (wrong PIN), full, unknown, timeout, refused <n>, failed */
 int  dg_bt_pair(dg_bt *b, const char *addr, const char *pin, void (*code)(const char *), char *r, size_t max);
 int  dg_bt_has_serial(dg_bt *b, const char *addr);  /* 1 yes, 0 no, DG_E... */
 int  dg_bt_connect(dg_bt *b, const char *addr, char *r, size_t max);     /* DG_OK: b->fd is the dongle; DG_EIO: r says why */
 void dg_bt_forget(dg_bt *b, const char *addr);
-int  dg_bt_likely(const char *name);
+int  dg_bt_likely(const char *name, int cod);      /* 2 an OBD dongle, 1 maybe, 0 no */
 void dg_bt_say(const char *cmd);                    /* dg_engine.c: a line for the launcher */
 void dg_events(int timeout_ms);                     /* dg_engine.c: takes in what the app sends, also while an order waits */
 #endif

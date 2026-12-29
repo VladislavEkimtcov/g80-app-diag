@@ -55,7 +55,7 @@ static struct {
     /* dongle */
     int link, car, demo, relink, want; char lname[64], laddr[16], volt[16], adapter[48], busy[80];
     dongle saved[6]; int nsaved;
-    struct { dongle d; int inq, likely, cod; } dev[30]; int ndev, searching, looked, silent;
+    struct { dongle d; int inq, likely, cod; } dev[30]; int ndev, searching, looked, silent, why;
     struct { int state; char text[80]; } step[6];
     char failtext[240], showcode[12];
     int pininq; dongle pindev; int pin[4], pinpos;
@@ -357,7 +357,7 @@ static void on_event(char *l)
     } else if (IS("n") && a >= 0 && a < DG_NSIG) { if (!G.has[a]) G.has[a] = -1; }
     else if (IS("round")) { G.round = a; g80_redraw(G.a); }
     else if (IS("busy")) snprintf(G.busy, sizeof G.busy, "%s", f[1]);
-    else if (IS("searching")) { G.ndev = 0; G.searching = 2; G.looked = G.silent = 0; G.busy[0] = 0; }
+    else if (IS("searching")) { G.ndev = 0; G.searching = 2; G.looked = G.silent = G.why = 0; G.busy[0] = 0; }
     else if (IS("dev")) {
         int k = 0;
         while (k < G.ndev && strcmp(G.dev[k].d.addr, f[2])) k++;
@@ -367,13 +367,14 @@ static void on_event(char *l)
             G.dev[k].likely = atoi(f[3]);
             G.dev[k].cod = atoi(f[4]);
             snprintf(G.dev[k].d.addr, 16, "%s", f[2]);
-            snprintf(G.dev[k].d.name, 64, "%s", f[5][0] ? f[5] : "(no name)");
+            if (f[5][0] && strcmp(f[5], "Unknown")) snprintf(G.dev[k].d.name, 64, "%s", f[5]);
+            else snprintf(G.dev[k].d.name, 64, "No name (%s)", strlen(f[2]) == 12 ? f[2] + 8 : f[2]);
             for (; k > 0 && G.dev[k].likely > G.dev[k - 1].likely && !(id == S_SEARCH && top()->sel == k - 1 && top()->sel > 0); k--) {   /* dongles on top */
                 __typeof__(G.dev[0]) t = G.dev[k]; G.dev[k] = G.dev[k - 1]; G.dev[k - 1] = t;
             }
         }
     } else if (IS("devend")) G.searching = 0;
-    else if (IS("looked")) { G.looked = a; G.silent = atoi(f[2]); }
+    else if (IS("looked")) { G.looked = a; G.silent = atoi(f[2]); G.why = atoi(f[3]); }
     else if (IS("step") && a >= 1 && a <= 5) {
         G.step[a].state = !strcmp(f[2], "run") ? 1 : !strcmp(f[2], "ok") ? 2 : 3;
         if (f[3][0]) snprintf(G.step[a].text, sizeof G.step[a].text, "%s", f[3]);
@@ -544,7 +545,7 @@ static void build(void)
         break;
     case S_SEARCH:
         for (int i = 0; i < G.ndev; i++) {
-            r = add(A_DEV, i, G.dev[i].d.name, G.dev[i].likely ? "Dongle" : (G.dev[i].cod >> 8 & 31) == 2 ? "Phone" : "", NULL);
+            r = add(A_DEV, i, G.dev[i].d.name, G.dev[i].likely == 2 ? "Dongle" : G.dev[i].likely ? "Maybe" : (G.dev[i].cod >> 8 & 31) == 2 ? "Phone" : "", NULL);
             if (G.dev[i].likely) r->rcol = G80_COL_OK; else r->col = G80_COL_TEXT2;
         }
         if (!G.searching) add(A_SEARCH, 1, "Search again", NULL, NULL);
@@ -872,15 +873,19 @@ static void draw_dongle(cairo_t *cr)
     draw_rows(cr, y, H - y - 8);
 }
 
-static const char *search_text(void)        /* it goes on by itself: say what may help meanwhile */
+/* It goes on by itself: one thing at a time that may help meanwhile. The phone first: it would take the dongle again as soon as that is plugged in.
+ * The OBD socket has power with the ignition off, so only unplugging restarts a dongle. */
+static const char *search_text(void)
 {
+    static char b[100];
     int dongle = 0;
     for (int i = 0; i < G.ndev; i++) dongle |= G.dev[i].likely;
     if (dongle) return "Pick your dongle";
-    if (!G.searching) return "Nothing found. Is the dongle plugged in and lit?";
-    if (G.silent > 1) return "The car's Bluetooth is busy. Trying again...";
-    static const char *const T[] = { "Searching...", "Still searching. Is the dongle plugged in and lit?", "Still searching. Close the OBD app on your phone: it hides the dongle." };
-    return T[G.looked < 1 ? 0 : G.looked % 4 < 2 ? 1 : 2];
+    if (!G.searching) return "Nothing found. Unplug the dongle and plug it in again.";
+    if (G.silent && G.why == 1004) return "The car is connecting to a phone. Please wait.";
+    if (G.silent) { snprintf(b, sizeof b, "The car's Bluetooth does not search (error %d). Trying again...", G.why); return b; }
+    static const char *const T[] = { "Turn off Bluetooth on your phone.", "Unplug the dongle. Wait 5 seconds. Plug it in again.", "Is the dongle's light on? If not, turn the ignition on." };
+    return G.looked < 1 ? "Searching..." : T[(G.looked - 1) / 2 % 3];
 }
 
 static void draw_search(cairo_t *cr)
@@ -911,7 +916,7 @@ static void draw_search(cairo_t *cr)
     g80_set_color(cr, G80_COL_FOCUS);
     cairo_new_path(cr), cairo_arc(cr, cx, cy, 10, 0, 6.2832);
     cairo_fill(cr);
-    g80_text_box(cr, G80_FONT_REGULAR, 32, 28, 24, TOP + 360, 330, 170, G80_ALIGN_CENTER, G.failtext[0] ? G80_COL_WARN : G80_COL_TEXT2,
+    g80_text_box(cr, G80_FONT_REGULAR, 32, 28, 24, TOP + 360, 330, 170, G80_ALIGN_CENTER, G.failtext[0] ? G80_COL_WARN : G80_COL_TEXT,
                  G.failtext[0] ? G.failtext : G.busy[0] && G.searching ? G.busy : search_text());
     cairo_save(cr);     /* the list takes the right side */
     cairo_translate(cr, 372, 0);

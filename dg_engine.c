@@ -34,7 +34,7 @@ static struct {
     dg_elm elm;
     dg_sim sim; char simout[8192]; size_t nsim; uint64_t simat;
     int proto[DG_NMOD];         /* how each module answered in the last scan; 0 unknown, -1 silent */
-    FILE *trace, *report; long traced; uint64_t t0;
+    FILE *trace, *report; long traced; uint64_t t0, synced;
 } E;
 
 uint64_t dg_now(void)
@@ -88,6 +88,8 @@ void dg_trace(const char *dir, const void *b, size_t n)
     for (size_t i = 0; i < n; i++) if (s[i] != '\n' || i + 1 < n) fputc(s[i] == '\r' || s[i] == '\n' ? '|' : (unsigned char)s[i] < 32 ? '.' : s[i], E.trace);
     fputc('\n', E.trace);
     E.traced += (long)n + 1;
+    uint64_t now = dg_now();        /* onto the card, not only to the kernel: the car cuts the power without asking. While data flows, now and then */
+    if (E.link == L_NONE || now - E.synced > 2000) { fsync(fileno(E.trace)); E.synced = now; }
 }
 
 __attribute__((format(printf, 1, 2)))
@@ -199,8 +201,9 @@ static void trace_open(const char *name)
         time_t t = time(NULL);
         char w[40];
         strftime(w, sizeof w, "%Y-%m-%d %H:%M:%S", localtime(&t));
-        fprintf(E.trace, "car clock %s\n", w);
-        setvbuf(E.trace, NULL, _IOLBF, 0);         /* also there when the power goes */
+        setvbuf(E.trace, NULL, _IOLBF, 0);
+        fprintf(E.trace, "Diagnostics " DG_VERSION ", car clock %s\n", w);
+        fsync(fileno(E.trace));
     }
     E.traced = 0;
     E.t0 = dg_now();
@@ -223,14 +226,20 @@ static int gone(int r)
 
 static void fail(const char *code, const char *msg) { dg_trace("fail", msg, strlen(msg)); out("fail\t%s\t%s", code, msg); }
 
-static int bt_up(void)
+/* wait: the car has just started and its phone app is not there yet; it comes by itself */
+static int bt_up(int wait)
 {
     char err[160];
+    uint64_t end = dg_now() + (uint64_t)wait;
     if (E.bt.state != DG_BT_NONE) return 0;
     if (E.link) drop();
     if (!E.trace) trace_open(NULL);
     out("busy\tPausing the phone's Bluetooth");
-    int r = dg_bt_open(&E.bt, err, sizeof err);
+    int r;
+    while ((r = dg_bt_open(&E.bt, err, sizeof err)) == DG_EIO && !strcmp(E.bt.why, "phone") && dg_now() < end) {
+        out("busy\tThe car's Bluetooth is starting");
+        if (dg_wait(-1, 2000) == DG_EABORT) { r = DG_EABORT; break; }
+    }
     if (r == DG_OK) return 0;
     drop();
     if (r != DG_EABORT) fail("module", err);
@@ -276,11 +285,17 @@ static void serial_link(const char *addr, const char *name, int known)
     if (r != DG_OK) {
         char t[300];
         if (r == DG_ELOST) { gone(r); return; }
+        if (!strcmp(w, "refused 1011")) {
+            out("step\t3\tfail\t");
+            drop();
+            fail("other", "The car is connected to a phone. Turn off Bluetooth on the phone.");
+            return;
+        }
         if (!strcmp(w, "unknown")) { out("step\t1\tfail\t"); drop(); fail("unknown", "The car does not know this dongle any more. Search for it again."); return; }
         out("step\t3\tfail\t");
         drop();
         if (r == DG_EABORT) return;
-        snprintf(t, sizeof t, "No connection (%s). Unplug the dongle, plug it in again, and try once more. If it still fails, close the OBD app on your phone: a dongle talks to one device only.", w[0] ? w : "timeout");
+        snprintf(t, sizeof t, "No connection (%s). Unplug the dongle, plug it in again.", w[0] ? w : "timeout");
         fail("connect", t);
         return;
     }
@@ -291,7 +306,11 @@ static void serial_link(const char *addr, const char *name, int known)
     hello(name, addr);
 }
 
-static void on_found(const dg_btdev *d) { out("dev\t0\t%s\t%d\t%d\t%s", d->addr, d->likely, d->cod, d->name); }
+static void on_found(const dg_btdev *d)
+{
+    if (d->likely) dg_trace("found", d->name, strlen(d->name));     /* other people's devices are not named in the log */
+    out("dev\t0\t%s\t%d\t%d\t%s", d->addr, d->likely, d->cod, d->name);
+}
 static void on_code(const char *c) { out("code\t%s", c); }
 
 #define ROUND_S 12
@@ -300,19 +319,19 @@ static void on_code(const char *c) { out("code\t%s", c); }
 /* Looks around again and again, until the person picks one or leaves: a dongle may be plugged in late, or be busy with a phone. */
 static void do_search(void)
 {
-    if (bt_up()) return;
+    if (bt_up(90000)) return;
     out("searching");
     int r = dg_bt_known(&E.bt, on_found);
     uint64_t end = dg_now() + SEARCH_MS;
-    for (int round = 1, bad = 0;; round++) {
+    for (int round = 1, bad = 0, why = 0;; round++) {
         if (r == DG_ELOST) { gone(r); return; }
         if (r == DG_EABORT) return;
         if (dg_now() > end) { out("devend"); return; }
         uint64_t t = dg_now();
-        r = dg_bt_search(&E.bt, ROUND_S, "", on_found);
+        r = dg_bt_search(&E.bt, ROUND_S, "", on_found, &why);
         if (r == DG_ELOST || r == DG_EABORT) continue;
         bad = r == DG_OK ? 0 : bad + 1;
-        out("looked\t%d\t%d", round, bad);
+        out("looked\t%d\t%d\t%d", round, bad, why);
         while (r != DG_EABORT && E.bt.state != DG_BT_NONE && dg_now() < t + 1500) r = dg_wait(-1, 200);     /* a module that answers at once: no hurry */
         if (E.bt.state == DG_BT_NONE) r = DG_ELOST;
     }
@@ -325,7 +344,7 @@ static int pair_now(const char *addr, const char *pin, char *w, size_t max)
     for (uint64_t end = dg_now() + 90000; r == DG_OK && !strcmp(w, "unknown") && dg_now() < end;) {
         out("step\t1\trun\tLooking for it again");
         uint64_t t = dg_now();
-        r = dg_bt_search(&E.bt, ROUND_S, addr, on_found);
+        r = dg_bt_search(&E.bt, ROUND_S, addr, on_found, NULL);
         if (r == DG_EIO || r == DG_ETIME) r = DG_OK;
         while (r == DG_OK && dg_now() < t + 1000) { r = dg_wait(-1, 200); if (E.bt.state == DG_BT_NONE) r = DG_ELOST; }
         if (r == DG_OK) r = dg_bt_pair(&E.bt, addr, pin, on_code, w, max);
@@ -336,7 +355,7 @@ static int pair_now(const char *addr, const char *pin, char *w, size_t max)
 static void do_pair(const char *addr, const char *name, const char *pin)
 {
     char w[60] = "";
-    if (bt_up()) return;
+    if (bt_up(0)) return;
     out("step\t1\trun\tPairing");
     int r = pair_now(addr, pin, w, sizeof w);
     if (r == DG_ELOST) { gone(r); return; }
@@ -346,8 +365,8 @@ static void do_pair(const char *addr, const char *name, const char *pin)
         if (!strcmp(w, "pin")) { out("pin\t0\t%s\t%s", addr, name); return; }
         drop();
         if (!strcmp(w, "full")) fail("full", "The car already knows five Bluetooth devices. Delete one in the car's Bluetooth settings, then try again.");
-        else if (!strcmp(w, "unknown")) fail("pair", "The dongle is not there any more. A phone may be using it: close the app there (Torque and the like), then try again.");
-        else fail("pair", "Pairing did not work. Unplug the dongle, plug it in again, and try again.");
+        else if (!strcmp(w, "unknown")) fail("pair", "The dongle is not there any more. Unplug it, plug it in again.");
+        else fail("pair", "Pairing did not work. Unplug the dongle, plug it in again.");
         return;
     }
     out("step\t1\tok\t");
@@ -357,7 +376,7 @@ static void do_pair(const char *addr, const char *name, const char *pin)
 
 static void do_connect(const char *addr, const char *name)
 {
-    if (bt_up()) return;
+    if (bt_up(90000)) return;
     out("step\t1\tok\t");
     serial_link(addr, name, 1);
 }
@@ -365,7 +384,7 @@ static void do_connect(const char *addr, const char *name)
 static void do_forget(const char *addr)
 {
     int had = E.bt.state != DG_BT_NONE;
-    if (bt_up()) return;
+    if (bt_up(0)) return;
     dg_bt_forget(&E.bt, addr);
     if (!had) drop();
     out("forgot\t%s", addr);

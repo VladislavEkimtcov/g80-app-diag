@@ -1,4 +1,4 @@
-/* dg_bt.c: the dongle by Bluetooth, through the launcher (g80-platform spec 30 section 13, launcher 1.18.1).
+/* dg_bt.c: the dongle by Bluetooth, through the launcher (g80-platform spec 30 section 13, launcher 1.19.1).
  *
  * The launcher pauses the phone, talks to the car's Bluetooth module and gives the phone back when this app leaves the screen, a call comes
  * in or anything dies. Here is only the asking: "bt" lines go out and come in through the app process (diag.c), and the
@@ -12,11 +12,13 @@
 
 #include "g80app.h"
 
-int dg_bt_likely(const char *n)
+/* 2: its name says so. 1: it may be one: many clones have the class "uncategorized" (1F00), and one that has not told its name (the module calls it
+ * Unknown) has said nothing against it. */
+int dg_bt_likely(const char *n, int cod)
 {
     static const char *const W[] = { "OBD", "ELM", "VLINK", "V-LINK", "VGATE", "ICAR", "VEEPEAK", "KONNWEI", "CARISTA", "VIECAR", "SCAN", "BIMMER", "TORQUE", "CANBUS", "STN" };
-    for (size_t i = 0; i < sizeof W / sizeof W[0]; i++) if (strcasestr(n, W[i])) return 1;
-    return 0;
+    for (size_t i = 0; i < sizeof W / sizeof W[0]; i++) if (strcasestr(n, W[i])) return 2;
+    return (cod & 0x1F00) == 0x1F00 || (!(cod & 0x1F00) && (!*n || !strcmp(n, "Unknown")));
 }
 
 static void hang_up(dg_bt *b)
@@ -31,7 +33,7 @@ static int device(const char *l, dg_btdev *d)       /* "ADDR CLASS NAME" */
     memset(d, 0, sizeof *d);
     if (sscanf(l, "%12s %x %n", d->addr, (unsigned *)&d->cod, &n) < 2) return -1;
     snprintf(d->name, sizeof d->name, "%s", n ? l + n : "");
-    d->likely = dg_bt_likely(d->name);
+    d->likely = dg_bt_likely(d->name, (int)d->cod);
     return 0;
 }
 
@@ -77,7 +79,7 @@ static int ask(dg_bt *b, int ms, char *r, size_t max, const char *cmd, const cha
 int dg_bt_open(dg_bt *b, char *err, size_t n)
 {
     static const struct { const char *why, *text; } W[] = {
-        { "launcher", "This needs a newer version of Apps on the car (1.18.1)." },
+        { "launcher", "This needs a newer version of Apps on the car (1.19.1)." },
         { "phone", "The car's Bluetooth is not ready yet. Try again in a minute." },
         { "call", "A call is on. Try again after it." },
         { "module", "The Bluetooth module does not answer." },
@@ -101,19 +103,20 @@ void dg_bt_close(dg_bt *b)
     b->state = DG_BT_NONE;
 }
 
-/* One look around. want: stop as soon as this address is there ("" = none). DG_OK; DG_EIO: the module did not search. */
-int dg_bt_search(dg_bt *b, int secs, const char *want, void (*found)(const dg_btdev *))
+/* One look around. want: stop as soon as this address is there ("" = none). DG_OK; DG_EIO: the module did not search, *why is its error number. */
+int dg_bt_search(dg_bt *b, int secs, const char *want, void (*found)(const dg_btdev *), int *why)
 {
     char r[40], a[8];
     snprintf(a, sizeof a, "%d", secs);
     snprintf(b->want, sizeof b->want, "%s", want);
     b->seen = 0;
     b->found = found;
-    int k = ask(b, secs * 1000 + 55000, r, sizeof r, "search", a);     /* the names come after the time is over */
+    int k = ask(b, secs * 1000 + 75000, r, sizeof r, "search", a);     /* a busy module first, the names after the time is over */
     int seen = b->seen;
     b->found = NULL;
     b->want[0] = 0;
     b->seen = 0;
+    if (why) *why = !k && !strncmp(r, "refused ", 8) ? atoi(r + 8) : 0;
     return k ? k : seen || !strcmp(r, "ok") ? DG_OK : DG_EIO;
 }
 
@@ -132,7 +135,7 @@ int dg_bt_pair(dg_bt *b, const char *addr, const char *pin, void (*code)(const c
     char a[60];
     snprintf(a, sizeof a, "%s %s", addr, pin);
     b->code = code;
-    int k = ask(b, 90000, r, max, "pair", a);
+    int k = ask(b, 130000, r, max, "pair", a);
     b->code = NULL;
     return k;
 }
@@ -140,13 +143,13 @@ int dg_bt_pair(dg_bt *b, const char *addr, const char *pin, void (*code)(const c
 int dg_bt_has_serial(dg_bt *b, const char *addr)
 {
     char r[40];
-    int k = ask(b, 25000, r, sizeof r, "serial", addr);
+    int k = ask(b, 45000, r, sizeof r, "serial", addr);
     return k ? k : !strcmp(r, "none") ? 0 : !strcmp(r, "ok") ? 1 : DG_EIO;
 }
 
 int dg_bt_connect(dg_bt *b, const char *addr, char *r, size_t max)
 {
-    int k = ask(b, 60000, r, max, "connect", addr);
+    int k = ask(b, 100000, r, max, "connect", addr);
     if (k) return k;
     if (strncmp(r, "ok ", 3)) return DG_EIO;
     b->fd = g80_bt_open(r + 3);

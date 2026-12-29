@@ -19,6 +19,7 @@ job bluetooth python3 tests/test_bt.py "$B"
 job ui_demo tests/run_ui.sh demo "$B/ui_demo"
 job ui_pair tests/run_ui.sh pair "$B/ui_pair" pin
 job ui_broken tests/run_ui.sh broken "$B/ui_broken" dead
+job ui_nothing tests/run_ui.sh nothing "$B/ui_nothing" boot away
 job target "$D/build.sh" target
 rc=0
 for i in "${!pids[@]}"; do

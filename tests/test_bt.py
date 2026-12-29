@@ -84,7 +84,7 @@ class Bench:
 
     def find(self, pin="auto"):
         self.say("search")
-        m = self.wait(r"^dev\t(\d+)\t" + OBD + r"\t1\t\d+\tOBDII$")
+        m = self.wait(r"^dev\t(\d+)\t" + OBD + r"\t2\t\d+\tOBDII$")
         assert state(self.phone) == "T", "the phone app must be paused while we use the line"
         self.wait(r"^looked\t\d+\t0")
         self.say(f"pair\t{m[1]}\t{OBD}\tOBDII\t{pin}")
@@ -268,6 +268,48 @@ def logs():                 # a try keeps its log, whatever comes after it
     b.close()
 
 
+def just_started():         # the car has just started: its phone app is not there yet, then the module connects phones by itself. The search waits, and goes on
+    b = Bench("boot")
+    real, no = b.br.line, [2]
+
+    def line(t):
+        if t == "on" and no[0]:
+            no[0] -= 1
+            b.say("bt\tno phone")
+        else:
+            real(t)
+    b.br.line = line
+    b.say("search")
+    b.wait(r"^busy\tThe car's Bluetooth is starting")
+    b.wait(r"^dev\t0\t" + OBD, 30)
+    assert "fail" not in b.text
+    assert "bt < &ECA:1004:BDI" in (b.d / "data/session_001.txt").read_text()
+    b.close()
+
+
+def why_not():              # what stands in the way is named, and is in the log
+    b = Bench("other")
+    b.find()
+    b.wait(r"^fail\tother\tThe car is connected to a phone\. Turn off Bluetooth on the phone\.$")
+    t = (b.d / "data/session_001.txt").read_text()
+    assert re.search(r"^ +\d+\.\d\d bt < &ECA:1011:BSCQ$", t, re.M) and "found OBDII" in t and "&BDIN:I1,5," in t and "Mazda" not in t, t
+    b.close()
+    b = Bench("mute")
+    b.find()
+    b.wait(r"^fail\tpair\t.*Unplug the dongle")
+    assert not re.search(r"^pin", b.text, re.M), "no answer is not a wrong PIN"
+    b.close()
+
+
+def nameless():             # it has not told its name: still in the list, marked as a possible one
+    b = Bench("noname")
+    b.say("search")
+    b.wait(r"^dev\t0\t" + OBD + r"\t1\t7936\tUnknown$")
+    b.say(f"pair\t0\t{OBD}\tNo name\tauto")
+    b.wait(r"^linked\t")
+    b.close()
+
+
 def changed_mind():     # a new order while it connects or searches
     b = Bench()
     b.say("search")
@@ -299,7 +341,7 @@ def old_launcher():
     b.close()
 
 
-CASES = [plugged_in_late, comes_and_goes, logs, slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
+CASES = [just_started, why_not, nameless, plugged_in_late, comes_and_goes, logs, slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
 with ThreadPoolExecutor(7) as ex:
     def one(f):
         t = time.time()
