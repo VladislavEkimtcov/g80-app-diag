@@ -49,6 +49,7 @@ python3 -c "import sys; sys.exit(not float(sys.argv[2]) > float(sys.argv[1]))" "
 gx "grep -a diag $LL | tail -8"
 
 echo "== a failed try leaves its log"
+gx "kill -9 \$(pidof diag)"; sleep 2       # it was only out of sight: from its start screen
 search_on; gx "kill -9 \$(pidof diag)"; sleep 3
 [ "$(gx "grep -c 'BDIN:END' $NEW" | tr -dc 0-9)" -ge 2 ] && ok "the app is killed: $NEW is there" || bad "after the kill: $(gx "ls -l $DOC; tail -3 $NEW")"
 first=$NEW; search_on; [ "$first" != "$NEW" ] && ok "the next try has a log of its own" || bad "the same log again: $NEW"

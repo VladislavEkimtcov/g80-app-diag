@@ -101,6 +101,7 @@ static void save(void)
     char p[512], b[2048], q[160];
     size_t n = (size_t)snprintf(b, sizeof b, "{\"us\": %d, \"dongles\": [", G.us);
     for (int i = 0; i < G.nsaved; i++) {
+        q[0] = 0;                       /* g80j_quote appends */
         g80j_quote(q, sizeof q, G.saved[i].name);
         n += (size_t)snprintf(b + n, sizeof b - n, "%s{\"addr\": \"%s\", \"name\": %s}", i ? ", " : "", G.saved[i].addr, q);
     }

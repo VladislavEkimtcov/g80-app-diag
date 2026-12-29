@@ -1,0 +1,15 @@
+parked 1
+key jog press 6
+key push press
+expect-title Dongle
+key jog press 1
+key push press
+expect-title Search
+wait 2000
+key push press
+expect-title Connecting
+wait 6000
+expect-title Start
+key push press
+expect-title Dongle
+shot 70_two
