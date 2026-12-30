@@ -268,10 +268,31 @@ static void hello(const char *name, const char *addr)   /* steps 4 and 5, for ev
     out("linked\t%s\t%s\t%s\t%s\t%d", name, addr, E.elm.adapter, E.elm.volt, r == 1);
 }
 
+#define STILL_THERE "The car is still connected to a phone. Turn off Bluetooth on the phone, then try again."
+
+/* The module refused, but it may not for long. 1011: a phone is connected; then it takes no other device, and only the person can change that. The
+ * car's phone app must run while the phone goes, or it goes on believing in it: so the module is given back between two looks. 1004: it connects a
+ * phone by itself. *end: when it is too late, set at the first refusal. 1 = ask again, 0 = not such a refusal, or too late, -1 = over, all said. */
+static int may_pass(const char *w, uint64_t *end)
+{
+    int phone = !strcmp(w, "refused 1011");
+    const char *s = getenv("G80_DIAG_PHONE_S");
+    if (!phone && strcmp(w, "refused 1004")) return 0;
+    if (!*end) *end = dg_now() + (uint64_t)(s ? atoi(s) : 180) * 1000;
+    if (dg_now() > *end) return 0;
+    const char *t = phone ? "Turn off Bluetooth on the phone that is connected to the car. This goes on by itself." : "The car is connecting to a phone. Please wait.";
+    dg_trace("ask", t, strlen(t));
+    out("ask\t%s", t);
+    if (phone) dg_bt_close(&E.bt);
+    if (dg_wait(-1, phone ? 6000 : 1000) == DG_EABORT) { drop(); return -1; }
+    return bt_up(20000) ? -1 : 1;
+}
+
 static void serial_link(const char *addr, const char *name, int known)
 {
     char w[160] = "";
-    int r;
+    int r, k = 0;
+    uint64_t end = 0;
     if (!known) {
         out("step\t2\trun\tLooking for its serial line");
         r = dg_bt_has_serial(&E.bt, addr);
@@ -281,14 +302,17 @@ static void serial_link(const char *addr, const char *name, int known)
     }
     out("step\t2\tok\t");
     out("step\t3\trun\tConnecting");
-    r = dg_bt_connect(&E.bt, addr, w, sizeof w);
+    do {
+        r = dg_bt_connect(&E.bt, addr, w, sizeof w);
+        if (r != DG_OK && r != DG_ELOST && r != DG_EABORT && (k = may_pass(w, &end)) < 0) return;
+    } while (r != DG_OK && k > 0 && r != DG_ELOST && r != DG_EABORT);
     if (r != DG_OK) {
         char t[300];
         if (r == DG_ELOST) { gone(r); return; }
         if (!strcmp(w, "refused 1011")) {
             out("step\t3\tfail\t");
             drop();
-            fail("other", "The car is connected to a phone. Turn off Bluetooth on the phone.");
+            fail("other", STILL_THERE);
             return;
         }
         if (!strcmp(w, "unknown")) { out("step\t1\tfail\t"); drop(); fail("unknown", "The car does not know this dongle any more. Search for it again."); return; }
@@ -355,17 +379,24 @@ static int pair_now(const char *addr, const char *pin, char *w, size_t max)
 static void do_pair(const char *addr, const char *name, const char *pin)
 {
     char w[60] = "";
+    uint64_t end = 0;
     if (bt_up(0)) return;
     out("step\t1\trun\tPairing");
-    int r = pair_now(addr, pin, w, sizeof w);
-    if (r == DG_ELOST) { gone(r); return; }
-    if (r == DG_EABORT) { drop(); return; }
+    for (int k = 1; k > 0;) {
+        int r = pair_now(addr, pin, w, sizeof w);
+        if (r == DG_ELOST) { gone(r); return; }
+        if (r == DG_EABORT) { drop(); return; }
+        k = may_pass(w, &end);
+        if (k < 0) return;
+    }
     if (strcmp(w, "ok")) {
         out("step\t1\tfail\t");
         if (!strcmp(w, "pin")) { out("pin\t0\t%s\t%s", addr, name); return; }
         drop();
         if (!strcmp(w, "full")) fail("full", "The car already knows five Bluetooth devices. Delete one in the car's Bluetooth settings, then try again.");
         else if (!strcmp(w, "unknown")) fail("pair", "The dongle is not there any more. Unplug it, plug it in again.");
+        else if (!strcmp(w, "refused 1011")) fail("other", STILL_THERE);
+        else if (!strcmp(w, "timeout")) fail("pair", "The dongle does not answer. Turn off Bluetooth on every phone that uses it. Unplug it, wait 5 seconds, plug it in again.");
         else fail("pair", "Pairing did not work. Unplug the dongle, plug it in again.");
         return;
     }

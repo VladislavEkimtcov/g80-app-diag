@@ -21,6 +21,8 @@ job ui_pair tests/run_ui.sh pair "$B/ui_pair" pin
 job ui_broken tests/run_ui.sh broken "$B/ui_broken" dead
 job ui_second tests/run_ui.sh second "$B/ui_second" -
 job ui_nothing tests/run_ui.sh nothing "$B/ui_nothing" boot away
+job ui_phone tests/run_ui.sh phone "$B/ui_phone" other leaves=9
+job ui_deaf tests/run_ui.sh deaf "$B/ui_deaf" mute
 job target "$D/build.sh" target
 rc=0
 for i in "${!pids[@]}"; do

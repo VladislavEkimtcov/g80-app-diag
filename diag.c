@@ -57,7 +57,7 @@ static struct {
     dongle saved[6]; int nsaved;
     struct { dongle d; int inq, likely, cod; } dev[30]; int ndev, searching, looked, silent, why;
     struct { int state; char text[80]; } step[6];
-    char failtext[240], showcode[12];
+    char failtext[240], showcode[12], asktext[160];
     int pininq; dongle pindev; int pin[4], pinpos;
     /* car */
     code dtc[MAXDTC]; int ndtc;
@@ -243,7 +243,7 @@ static int needs_link(int id) { return id == S_SCAN || id == S_LIVE || id == S_P
 static void steps_begin(void)
 {
     memset(G.step, 0, sizeof G.step);
-    G.failtext[0] = G.showcode[0] = 0;
+    G.failtext[0] = G.showcode[0] = G.asktext[0] = 0;
     G.link = K_BUSY;
     G.demo = 0;
 }
@@ -380,7 +380,9 @@ static void on_event(char *l)
         G.step[a].state = !strcmp(f[2], "run") ? 1 : !strcmp(f[2], "ok") ? 2 : 3;
         if (f[3][0]) snprintf(G.step[a].text, sizeof G.step[a].text, "%s", f[3]);
         G.showcode[0] = 0;
-    } else if (IS("code")) snprintf(G.showcode, sizeof G.showcode, "%s", f[1]);
+        G.asktext[0] = 0;
+    } else if (IS("ask")) snprintf(G.asktext, sizeof G.asktext, "%s", f[1]);
+    else if (IS("code")) snprintf(G.showcode, sizeof G.showcode, "%s", f[1]);
     else if (IS("pin")) {
         G.pininq = a;
         snprintf(G.pindev.addr, 16, "%s", f[2]);
@@ -966,6 +968,7 @@ static void draw_steps(cairo_t *cr)
     uint32_t c = G80_COL_TEXT2;
     char b[300];
     if (G.failtext[0]) { snprintf(b, sizeof b, "%s", G.failtext); t = b; c = G80_COL_WARN; }
+    else if (G.asktext[0]) { t = G.asktext; c = G80_COL_WARN; }
     else if (G.showcode[0]) { snprintf(b, sizeof b, "Pairing code %s", G.showcode); t = b; c = G80_COL_TEXT; }
     else if (G.link == K_LINKED && !G.car) { t = "The dongle works, but the car does not answer. Switch the ignition on, then push the dial."; c = G80_COL_WARN; }
     else if (G.step[4].state && !G.step[3].state) t = "";

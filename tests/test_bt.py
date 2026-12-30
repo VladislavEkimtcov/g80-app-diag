@@ -29,7 +29,7 @@ ALL = []
 
 
 class Bench:
-    def __init__(self, *sc):
+    def __init__(self, *sc, wait=180):       # wait: so many seconds for a phone to go
         self.d = Path(tempfile.mkdtemp(prefix="dgbt"))
         self.mod = subprocess.Popen([sys.executable, SIM, str(self.d), str(B / "t_elm"), *sc])
         for _ in range(400):
@@ -37,7 +37,8 @@ class Bench:
                 break
             time.sleep(0.02)
         self.phone = int((self.d / "uart").read_text().split()[1])
-        self.e = subprocess.Popen([str(B / "t_engine"), str(self.d / "data")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.e = subprocess.Popen([str(B / "t_engine"), str(self.d / "data")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=dict(os.environ, G80_DIAG_PHONE_S=str(wait)))
         os.set_blocking(self.e.stdout.fileno(), False)
         self.text, self.pos, self.part = "", 0, ""
         self.br = Bridge(self.d, lambda l: self.say("bt\t" + l))
@@ -288,16 +289,48 @@ def just_started():         # the car has just started: its phone app is not the
 
 
 def why_not():              # what stands in the way is named, and is in the log
-    b = Bench("other")
+    b = Bench("other", wait=8)               # as on the car on 2026-12-29: a phone is connected, and stays
     b.find()
-    b.wait(r"^fail\tother\tThe car is connected to a phone\. Turn off Bluetooth on the phone\.$")
+    b.wait(r"^ask\tTurn off Bluetooth on the phone")
+    b.wait(r"^fail\tother\tThe car is still connected to a phone\. .*Bluetooth", 40)
     t = (b.d / "data/session_001.txt").read_text()
-    assert re.search(r"^ +\d+\.\d\d bt < &ECA:1011:BSCQ$", t, re.M) and "found OBDII" in t and "&BDIN:I1,5," in t and "Mazda" not in t, t
+    assert "bt pair: P0 is connected" in t and "found OBDII" in t and "&BDIN:I1,5," in t and "Mazda" not in t, t
+    assert "PAIRQ" not in b.log()
     b.close()
     b = Bench("mute")
     b.find()
-    b.wait(r"^fail\tpair\t.*Unplug the dongle")
+    b.wait(r"^fail\tpair\tThe dongle does not answer\..*nplug it", 40)
+    assert "it ended without a word" in (b.d / "data/session_001.txt").read_text()
     assert not re.search(r"^pin", b.text, re.M), "no answer is not a wrong PIN"
+    b.close()
+
+
+def phone_goes():           # the car's phone app runs while the person is asked (it has to see that the phone goes); then all goes on by itself
+    b = Bench("other", "leaves=14")
+    b.find()
+    b.wait(r"^ask\tTurn off Bluetooth on the phone")
+    assert b.awake(2), "the phone app stands still while the phone goes"
+    b.wait(r"^step\t1\tok", 60)
+    b.wait(r"^linked\t")
+    assert b.log().count("PAIRQ") == 1
+    b.say("release")
+    b.wait(r"^released")
+    b.close()
+
+
+def phone_again():          # the dongle is paired, a phone is connected: the same words, the same way on; and a change of mind meanwhile
+    b = Bench("other", "leaves=25")
+    b.say("search")
+    b.wait(r"^looked\t1\t0")
+    b.say(f"pair\t0\t{OBD}\tOBDII\tauto")
+    b.wait(r"^ask\t")
+    b.say("release")
+    b.wait(r"^released")
+    time.sleep(20)
+    b.say("search")
+    b.wait(r"^looked\t1\t0")
+    b.say(f"pair\t0\t{OBD}\tOBDII\tauto")
+    b.wait(r"^linked\t")
     b.close()
 
 
@@ -341,7 +374,7 @@ def old_launcher():
     b.close()
 
 
-CASES = [just_started, why_not, nameless, plugged_in_late, comes_and_goes, logs, slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
+CASES = [just_started, why_not, phone_goes, phone_again, nameless, plugged_in_late, comes_and_goes, logs, slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
 with ThreadPoolExecutor(7) as ex:
     def one(f):
         t = time.time()

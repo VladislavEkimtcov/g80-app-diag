@@ -1,0 +1,15 @@
+parked 1
+key push press
+expect-title Dongle
+key push press
+expect-title Search
+wait 2500
+key push press
+expect-title Connecting
+wait 1500
+shot 80_phone_connected
+wait 15000
+expect-title Health scan
+key back press
+expect-title Start
+shot 81_went_on

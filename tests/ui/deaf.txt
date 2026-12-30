@@ -1,0 +1,11 @@
+parked 1
+key push press
+expect-title Dongle
+key push press
+expect-title Search
+wait 2500
+key push press
+expect-title Connecting
+wait 15000
+shot 90_no_answer
+key back press
