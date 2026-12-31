@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # test.sh: every host test, those that do not depend on each other at the same time, then the target build. Exit 0 = all pass.
+# One that is not done after G80_TEST_LIMIT seconds (240) fails and says where it stood.
 #   t_proto      what may be sent, ISO-TP, fault codes, every decoder against answers of a real car
 #   test_bt.py   the engine against the launcher's Bluetooth helper on a stand-in module: pairing, faults, what the person is told
 #   run_ui.sh    the screens, by dial: the demo car, the pairing wizard, a silent module. Screenshots: build/host/diag/ui_*/run
@@ -12,7 +13,7 @@ cd "$D" || exit 1
 "$D/build.sh" tests >/dev/null || exit 1
 L="$B/logs"; rm -rf "$L"; mkdir -p "$L"
 names=(); pids=()
-job() { local n="$1"; shift; { SECONDS=0; "$@"; r=$?; echo "$SECONDS s" >"$L/$n.time"; exit $r; } >"$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
+job() { local n="$1"; shift; { SECONDS=0; python3 tests/limit.py "${G80_TEST_LIMIT:-240}" "$@"; r=$?; echo "$SECONDS s" >"$L/$n.time"; exit $r; } >"$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
 job proto "$B/t_proto"
 job tables python3 tools/make_tables.py --check
 job bluetooth python3 tests/test_bt.py "$B"
