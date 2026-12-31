@@ -111,7 +111,8 @@ static size_t pid01(dg_sim *s, char *o, size_t max, size_t n, int pid)
 
 static size_t car(dg_sim *s, const char *q, char *o, size_t max, size_t n)
 {
-    if (!s->ign) return put(o, max, n, "NO DATA\r");
+    if (s->dies && !s->offat && !strcmp(q, "010C")) s->offat = dg_now() + (uint64_t)s->dies;      /* for the tests: the ignition goes off a while after this */
+    if (!s->ign || (s->offat && dg_now() >= s->offat)) return put(o, max, n, "NO DATA\r");
     if (s->hdr == 0x7E0 && !strncmp(q, "01", 2) && strlen(q) == 4) return pid01(s, o, max, n, (int)strtol(q + 2, NULL, 16));
     static const struct { int hdr; const char *q, *a, *cleared; } A[] = {
         { 0x7E0, "19020D", "59020D0128000804560004", "59020D" },
@@ -123,8 +124,8 @@ static size_t car(dg_sim *s, const char *q, char *o, size_t max, size_t n)
         { 0x7D4, "19020C", "7F1911", NULL }, { 0x7D4, "1800FF00", "5800", NULL },
         { 0x7D6, "19020C", "7F1911", NULL }, { 0x7D6, "1800FF00", "5800", NULL },
         { 0x7D2, "19020C", "59020C", NULL }, { 0x7D5, "19020C", "59020C", NULL }, { 0x7D0, "19020C", "59020C", NULL },
-        { 0x7C4, "19020C", "59020CC1218708", "59020C" }, { 0x770, "19020C", "59020C", NULL }, { 0x740, "19020C", "59020C", NULL },
-        { 0x7C6, "19020C", "59020C", NULL }, { 0x7B3, "19020C", "59020C", NULL }, { 0x7A0, "19020C", "59020C", NULL },
+        { 0x7C4, "19020C", "59020CC1218708", "59020C" }, { 0x770, "19020C", "7F1931", NULL }, { 0x770, "190209", "7F1931", NULL }, { 0x770, "190208", "590208", NULL }, { 0x740, "19020C", "59020C", NULL },
+        { 0x7C6, "19020C", "59020C", NULL }, { 0x7B3, "19020C", "59020C", NULL }, { 0x7A0, "19020C", "7F1931", NULL }, { 0x7A0, "190209", "590209", NULL },
         { 0x7E0, "04", "44", NULL }, { 0x7E1, "04", "44", NULL },
     };
     if (s->hdr == 0x7C4 && !strcmp(q, "19020C") && !(s->hiccup++ & 1)) return line(s, o, max, n, "7CC037F1978AAAAAAAA");    /* "still working" once */
@@ -168,7 +169,7 @@ static size_t command(dg_sim *s, const char *c, char *o, size_t max, size_t n)
     }
     const char *a = c + 2, *r = "OK";
     char t[32];
-    if (!strcmp(a, "Z")) { uint64_t t0 = s->t0; int cl = s->cleared, en = s->engine, ig = s->ign; dg_sim_init(s); s->t0 = t0; s->cleared = cl; s->engine = en; s->ign = ig; s->spaces = 1; r = "\r\rELM327 v1.5"; }
+    if (!strcmp(a, "Z")) { uint64_t t0 = s->t0; int cl = s->cleared, en = s->engine, ig = s->ign, di = s->dies; dg_sim_init(s); s->dies = di; s->t0 = t0; s->cleared = cl; s->engine = en; s->ign = ig; s->spaces = 1; r = "\r\rELM327 v1.5"; }
     else if (!strcmp(a, "I")) r = "ELM327 v1.5 (demo)";
     else if (!strcmp(a, "RV")) { snprintf(t, sizeof t, "%.1fV", s->engine ? 14.1 : 12.4); r = t; }
     else if (!strcmp(a, "E0") || !strcmp(a, "E1")) s->echo = a[1] == '1';

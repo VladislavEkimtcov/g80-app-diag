@@ -68,7 +68,7 @@ static struct {
     float hist[NHIST]; int nhist;
     int ready, mil, milcount; item mon[16]; int nmon; int milkm, clrkm, warm; char frz[8]; item frv[8]; int nfrv;
     int info; struct { int mod; char k[32], v[100]; } id[64]; int nid;
-    int check, checkstep, checkfound; uint64_t checkuntil; char checkfile[40];
+    int check, checkstep, checkhold, checkfound; uint64_t checkuntil; char checkfile[40];
     char *view; char *vline[1200]; int nview; char vname[64];
     char *dtctext; char **dtcline; int ndtcline;
     /* touch */
@@ -277,7 +277,7 @@ static void start_scan(int only)
     G.scanned = 0;
 }
 
-static void check_try(void) { G.check = 1; G.checkstep = 0; send_order("check"); }
+static void check_try(void) { G.check = 1; G.checkstep = G.checkhold = 0; send_order("check"); }
 
 static void enter(void)     /* the screen on top begins (or comes back): what the engine has to do for it */
 {
@@ -291,7 +291,7 @@ static void enter(void)     /* the screen on top begins (or comes back): what th
         else if (s->id == S_READY && !G.ready) { G.nmon = G.nfrv = 0; G.milkm = G.clrkm = G.warm = -1; G.frz[0] = 0; G.ready = 1; send_order("ready"); }
         else if (s->id == S_INFO && !G.info) { G.nid = 0; G.info = 1; send_order("info"); }
         else if (s->id == S_SCAN && !G.scanned && !G.scanning) start_scan(-1);
-        else if (s->id == S_CHECK && !G.check) { G.checkuntil = dg_now() + 60000; check_try(); }
+        else if (s->id == S_CHECK && !G.check) { G.checkuntil = dg_now() + 120000; check_try(); }
     }
     g80_redraw(G.a);
 }
@@ -460,6 +460,7 @@ static void on_event(char *l)
     else if (IS("readyend")) G.ready = a ? 2 : 3;
     else if (IS("id") && G.nid < 64) { G.id[G.nid].mod = a; snprintf(G.id[G.nid].k, 32, "%s", f[2]); snprintf(G.id[G.nid++].v, 100, "%s", f[3]); }
     else if (IS("infoend")) G.info = 2;
+    else if (IS("hold")) G.checkhold = a;
     else if (IS("chk")) { G.checkstep = a; G.prog = 0; G.progn = 1; }
     else if (IS("checkend")) { if (G.check) { G.check = a ? 3 : 4; G.checkfound = atoi(f[2]); snprintf(G.checkfile, sizeof G.checkfile, "%s", f[3]); } }
 #undef IS
@@ -487,7 +488,7 @@ static void pump(g80_app *a, void *ud)
     if (G.fd >= 0 && n == 0) { close(G.fd); G.fd = -1; G.link = K_NONE; G.scanning = 0; g80_toast(a, "Diagnostics has stopped inside. Close it and open it again.", 8000); any = 1; }
     G.tick++;
     int id = top()->id;
-    if (id == S_CHECK && G.check == 2) {     /* waits for ignition on, engine off: asks again every 3 s, for one minute */
+    if (id == S_CHECK && G.check == 2) {     /* waits for ignition on, engine off: asks again every 3 s, for two minutes */
         if (dg_now() > G.checkuntil) G.check = 5;
         else if (G.tick % 60 == 0) check_try();
         if (G.tick % 10 == 0) any = 1;
@@ -1149,16 +1150,25 @@ static void draw_check(cairo_t *cr)
     }
     if (G.check == 3 || G.check == 4 || G.check == 5) {
         g80_text(cr, G80_FONT_REGULAR, 36, 60, TOP + 80, G80_COL_TEXT2, "Step 3 of 3");
-        g80_text(cr, G80_FONT_BOLD, 56, 60, TOP + 170, G.check == 3 ? G80_COL_OK : G80_COL_WARN, G.check == 3 ? "Done. The report is on the card." : G.check == 4 ? "Stopped early. The report is saved." : "The engine was not off. Nothing was read.");
-        if (G.check != 5) { snprintf(b, sizeof b, "%d modules answered. %s", G.checkfound, G.checkfile); g80_text(cr, G80_FONT_REGULAR, 36, 60, TOP + 240, G80_COL_TEXT, b); }
+        g80_text(cr, G80_FONT_BOLD, 56, 60, TOP + 170, G.check == 3 ? G80_COL_OK : G80_COL_WARN, G.check == 3 ? "Done. The report is on the card." : G.check == 4 ? "Stopped early. The report is saved." : "Nothing was read.");
+        if (G.check != 5) snprintf(b, sizeof b, "%d modules answered. %s", G.checkfound, G.checkfile);
+        else snprintf(b, sizeof b, "The ignition was off, or the engine was running.");
+        g80_text(cr, G80_FONT_REGULAR, 36, 60, TOP + 240, G80_COL_TEXT, b);
         g80_text(cr, G80_FONT_REGULAR, 36, 60, TOP + 320, G80_COL_TEXT2, "BACK closes this.");
         return;
     }
     g80_text(cr, G80_FONT_REGULAR, 36, 60, TOP + 80, G80_COL_TEXT2, "Step 1 of 3");
+    if (G.check == 1 && G.checkhold) {      /* it must last: see lasting() in dg_engine.c */
+        g80_text(cr, G80_FONT_BOLD, 56, 60, TOP + 170, G80_COL_OK, "Good. Leave the ignition on.");
+        snprintf(b, sizeof b, "%d", G.checkhold);
+        g80_text(cr, G80_FONT_BOLD, 120, 60, TOP + 420, G80_COL_FOCUS, b);
+        return;
+    }
     g80_text(cr, G80_FONT_BOLD, 56, 60, TOP + 170, G80_COL_TEXT, "Ignition on, engine off");
+    g80_text(cr, G80_FONT_REGULAR, 38, 60, TOP + 236, G80_COL_TEXT, "Is the engine running? Press START to stop it.");
+    g80_text(cr, G80_FONT_REGULAR, 38, 60, TOP + 288, G80_COL_TEXT, "Then press START twice, foot off the brake.");
     uint64_t now = dg_now();
-    if (G.check == 2 && G.checkuntil > now) { snprintf(b, sizeof b, "%d", (int)((G.checkuntil - now) / 1000) + 1); g80_text(cr, G80_FONT_BOLD, 120, 60, TOP + 330, G80_COL_FOCUS, b); }
-    else spinner(cr, 90, TOP + 250, 26);
+    if (G.checkuntil > now) { snprintf(b, sizeof b, "%d", (int)((G.checkuntil - now) / 1000) + 1); g80_text(cr, G80_FONT_BOLD, 120, 60, TOP + 420, G80_COL_FOCUS, b); }
 }
 
 static void draw_text_lines(cairo_t *cr)    /* a saved report */

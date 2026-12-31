@@ -102,8 +102,8 @@ static const dg_signal DG_SIGNALS[] = {
     {9, 0x770, "22BC03", "G80_BELT_PASSENGER", "Passenger belt fastened", 45, 1, 0, 0, 1.0, 1.0, 0.0, DG_U_YESNO, 0.0, 1.0},
     {9, 0x770, "22BC03", "G80_HANDBRAKE", "Parking brake on", 36, 1, 0, 0, 1.0, 1.0, 0.0, DG_U_YESNO, 0.0, 1.0},
     {10, 0x7C6, "22B002", "G80_ODO_MI", "Odometer, miles", 72, 24, 0, 0, 1.0, 1.0, 0.0, DG_U_MI, 0.0, 16777215.0},
-    {10, 0x7C6, "22B002", "G80_ODO_KM", "Odometer, km", 48, 24, 0, 0, 1.0, 1.0, 0.0, DG_U_KM, 0.0, 16777215.0},
-    {10, 0x7C6, "22B002", "G80_FLI_VOL", "Fuel in the tank", 32, 8, 0, 0, 1.0, 2.0, 0.0, DG_U_L, 0.0, 127.5},
+    {10, 0x7C6, "22B002", "G80_ODO_KM", "Odometer, km", 48, 24, 0, 0, 1.0, 1.0, 0.0, DG_U_KM, 1.0, 16777215.0},
+    {10, 0x7C6, "22B002", "G80_FLI_VOL", "Fuel in the tank", 32, 8, 0, 0, 1.0, 2.0, 0.0, DG_U_L, 0.0, 127.0},
 };
 #define DG_NSIG ((int)(sizeof DG_SIGNALS / sizeof DG_SIGNALS[0]))
 #endif

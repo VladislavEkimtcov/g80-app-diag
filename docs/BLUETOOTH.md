@@ -21,7 +21,10 @@ the next evening the search found the dongle on the car.
 
 **Second tries on a car, 2026-12-29: found, not paired.** Four times `AT&PAIRQ` got its `OK` and then nothing came. A phone was connected to the car each time, and then the module rejects every other
 device and does not say so (g80-platform docs/62 §1a: the module's own code, and the car's logs say that the phone was connected). Since 0.1.3 with launcher 1.21.1 the app asks for the phone's Bluetooth to be
-turned off, looks every 6 s, and goes on by itself. **Not yet tried on a car:** a pairing without a phone.
+turned off, looks every 6 s, and goes on by itself.
+
+**Third try on a car, 2026-12-30: works.** No phone was connected; the dongle was found, paired (no PIN question) and connected, 28 s after the app had started. The next start met the car calling
+its two known phones in turn: 55 s of 1004 until the person gave up; the start after it connected in 4 s.
 
 ## What can stand in the way
 

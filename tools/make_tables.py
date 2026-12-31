@@ -43,6 +43,8 @@ PICK = [
     (9, "G80_BELT_PASSENGER", "Passenger belt fastened"), (9, "G80_HANDBRAKE", "Parking brake on"),
     (10, "G80_ODO_MI", "Odometer, miles"), (10, "G80_ODO_KM", "Odometer, km"), (10, "G80_FLI_VOL", "Fuel in the tank"),
 ]
+# what the car sends for "no value" is outside of these (2017 car, 2026-12-30, ignition off: fuel FF, and 0 km beside the miles)
+LIMIT = {"G80_FLI_VOL": (0, 127), "G80_ODO_KM": (1, 16777215)}
 # SAE J1979 mode 01: page, pid, name, bytes offset (bits), bits, signed, mul, div, add, unit
 STD = [
     (0, "0C", "Engine speed", 0, 16, 0, 1, 4, 0, "RPM"), (0, "0D", "Vehicle speed", 0, 8, 0, 1, 1, 0, "KMH"),
@@ -81,7 +83,7 @@ def signals():
         hdr, req, f = c[0]
         u = "GEARSEL" if "map" in f else UNIT[f["unit"]]
         rows.append((page, hdr, req, sid, name, f.get("bix", 0), f["len"], int(f.get("sign", False)), int(f.get("blsb", False)),
-                     f.get("mul", 1), f.get("div", 1), f.get("add", 0), u, f.get("min", min(0, f.get("add", 0))), f.get("max", 0)))
+                     f.get("mul", 1), f.get("div", 1), f.get("add", 0), u, *LIMIT.get(sid, (f.get("min", min(0, f.get("add", 0))), f.get("max", 0)))))
     rows.sort(key=lambda r: r[0])   # stable: the order above inside a page
     o = ["/* Made by tools/make_tables.py; do not edit. The manufacturer signals (those with an id) come from OBDb/Genesis-G80,",
          " * https://github.com/OBDb/Genesis-G80, licensed CC BY-SA 4.0; this table is under the same licence. Names shortened. */",

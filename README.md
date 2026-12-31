@@ -22,10 +22,23 @@ OBD dongle in the socket under the dash, over the head unit's own Bluetooth.
 A dongle with an ELM327-compatible chip and **classic Bluetooth** (serial port, SPP), the kind sold "for Android". One with only
 Bluetooth LE ("for iPhone") does not work: the car's module speaks classic Bluetooth only.
 
-## Not proven yet
+## Install
 
-**It has not worked in a car yet.** The Bluetooth part is the launcher's (Apps 1.21.1 or newer: older ones cannot tell that a phone is in the way of a pairing, [docs/BLUETOOTH.md](docs/BLUETOOTH.md)) and is tested
-against a stand-in for the car's module. While Diagnostics uses the dongle, the phone's calls and music by Bluetooth pause; they come back when you leave the app.
+The [G80 Apps installer](https://github.com/VladislavEkimtcov/g80-installer) puts it on your SD card or USB stick. It needs Apps 1.21.1 or newer.
+
+**The first time, turn off Bluetooth on every phone the car knows**, plug the dongle in, switch the ignition on, and pick the dongle in the app. The car's module pairs nothing new while a
+phone is connected ([docs/BLUETOOTH.md](docs/BLUETOOTH.md)). While Diagnostics uses the dongle, the phone's calls and music by Bluetooth pause; they come back when you leave the app.
+
+## Tested
+
+**On one car** (2017 G80, December 2026, version 0.1.3) with one dongle that calls itself "ELM327 v1.5": pairing, health scan, live engine values, emissions check and VIN worked. What
+to expect there:
+
+- Airbag codes cannot be read: the airbag computer wants a kind of session that this app never opens. "Codes cannot be read" does not mean "no codes".
+- Pages made from a 2018 car's answers (oil temperature, knock, misfires, injection time, turbo) say "Not here": that engine computer refuses them.
+- Tire pressures come only after some driving.
+
+Not tried on a car: clearing codes, and what 0.1.4 changed (the wait for the ignition in the car check, the codes of the two body computers).
 
 ## What it does not do
 

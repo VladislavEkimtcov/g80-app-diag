@@ -487,6 +487,8 @@ static int scan_module(int i)       /* 0, or an error that ends the scan */
     int n = -1, r, spoke = 0, k = 0;
     r = ask(o->hdr, o->pt ? "19020D" : "19020C", &m, DG_READ);
     if (r == 0 && (o->pt || E.proto[i] > 0)) r = ask(o->hdr, o->pt ? "19020D" : "19020C", &m, DG_READ);
+    /* the body computers of a 2017 car know the service, but not this mask (7F 19 31). The cluster offers 09. */
+    for (int j = 0; j < 2 && r == 1 && m.n >= 3 && m.d[0] == 0x7F && m.d[2] == 0x31; j++) r = ask(o->hdr, j ? "190208" : "190209", &m, DG_READ);
     if (r < 0) return r;
     if (r == 1) { spoke = 1; n = dg_dtcs(m.d, m.n, o->hdr, t, 64); if (n >= 0) E.proto[i] = DG_DTC_UDS; }
     if (n < 0) {
@@ -539,6 +541,20 @@ static int still(void)      /* 1: ignition on, engine off, car not moving; 0 no;
     r = ask(0x7E0, "010D", &m, DG_READ);
     if (r != 1 || m.n < 3 || m.d[0] != 0x41) return r < 0 ? r : 0;
     return rpm == 0 && m.d[2] == 0;
+}
+
+/* The button that stops the engine switches the ignition off, too: for some seconds the engine computer still answers, with 0 rpm, and
+ * then every module goes silent (car, 2026-12-30). So "ignition on, engine off" counts only when it lasts. */
+static int lasting(void)
+{
+    for (uint64_t end = dg_now() + (E.link == L_DEMO ? 3000 : 15000);;) {
+        int r = still();
+        if (r != 1) return r == DG_ETIME || r == DG_EIO ? 0 : r;
+        uint64_t now = dg_now();
+        if (now >= end) return 1;
+        out("hold\t%d", (int)((end - now + 999) / 1000));
+        if (dg_wait(-1, 900) == DG_EABORT) return DG_EABORT;
+    }
 }
 
 static void do_clear(int only)
@@ -699,7 +715,7 @@ static void do_check(void)
     static const char *const IDS[] = { "22F100", "22F110", "22F187", "22F188", "22F18B", "22F18C", "22F191", "22F193", "22F195", "22F1A0", "1A80", "1A87", "2100", "2101", "2102", "2103", "2104", "2105", "2106" };
     char p[500], name[40];
     dg_msg m;
-    int r = still(), alive[128], n = 0;
+    int r = lasting(), alive[128], n = 0, off = 0;
     if (r < 0) { gone(r); return; }
     if (!r) { fail("check", "The car check needs the ignition on and the engine off."); return; }
     for (int i = 1; i < 1000; i++) {
@@ -711,6 +727,7 @@ static void do_check(void)
     if (!E.report) { fail("check", "The report cannot be written to the card."); return; }
     fprintf(E.report, "Diagnostics car check. Module, request, answer (- none). Dongle: %s, %s V\n", E.elm.adapter, E.elm.volt);
 #define STEP(k, t) do { fprintf(E.report, "\n== %s\n", t); fflush(E.report); out("chk\t%d\t%s", k, t); } while (0)
+#define AWAKE() do { TRY(still()); if (r != 1) { off = 1; goto end; } } while (0)      /* silence means "not there" only with the ignition on */
 #define TRY(x) do { r = (x); if (r < 0 && r != DG_ETIME && r != DG_EIO) goto end; } while (0)
     STEP(1, "Fault codes in every module");
     for (int i = 0; i < DG_NMOD; i++) { out("prog\t%d\t%d\t%s", i, DG_NMOD, DG_MODULES[i].name); out("start\t%d", i); TRY(scan_module(i)); }
@@ -724,6 +741,7 @@ static void do_check(void)
         out("prog\t%d\t%d\t%s", i, DG_NSIG, DG_PAGE_NAME[DG_SIGNALS[i].page]);
         if (k == i) TRY(ask(DG_SIGNALS[i].hdr, DG_SIGNALS[i].req, &m, DG_READ));
     }
+    AWAKE();
     STEP(4, "Looking for more modules");
     for (int h = 0x700; h < 0x7F8; h++) {
         if (h & 8) continue;        /* those are the answers' ids */
@@ -737,16 +755,18 @@ static void do_check(void)
             out("prog\t%d\t%d\t%03X", i, n, (unsigned)alive[i]);
             TRY(ask(alive[i], IDS[j], &m, DG_READ));
         }
+    AWAKE();
     fprintf(E.report, "\n== Complete: %d modules answered\n", n);
     r = 0;
 end:
+    if (off) fprintf(E.report, "\n== Stopped: the ignition went off, or the engine was started. A - above may only mean that.\n");
     if (r < 0) fprintf(E.report, "\n== Stopped (%d)\n", r);
     fflush(E.report);
     fsync(fileno(E.report));
     fclose(E.report);
     E.report = NULL;
     if (r < 0 && r != DG_ETIME && r != DG_EIO) { if (r == DG_EABORT || !gone(r)) out("checkend\t0\t%d\t%s", n, name); return; }
-    out("checkend\t1\t%d\t%s", n, name);
+    out("checkend\t%d\t%d\t%s", !off, n, name);
 }
 
 /* ---------------------------------------------------------------- orders */

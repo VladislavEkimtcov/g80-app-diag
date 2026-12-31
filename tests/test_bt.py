@@ -29,9 +29,10 @@ ALL = []
 
 
 class Bench:
-    def __init__(self, *sc, wait=180):       # wait: so many seconds for a phone to go
+    def __init__(self, *sc, wait=180, dies=0):       # wait: so many seconds for a phone to go; dies: the ignition goes off so many ms after the first question for the engine speed
         self.d = Path(tempfile.mkdtemp(prefix="dgbt"))
-        self.mod = subprocess.Popen([sys.executable, SIM, str(self.d), str(B / "t_elm"), *sc])
+        self.mod = subprocess.Popen([sys.executable, SIM, str(self.d), str(B / "t_elm"), *sc],
+                                    env=dict(os.environ, G80_SIM_DIES=str(dies)))
         for _ in range(400):
             if (self.d / "uart").exists():
                 break
@@ -359,6 +360,45 @@ def changed_mind():     # a new order while it connects or searches
     b.close()
 
 
+def checked():              # the car check: only with the ignition on for a while, to the end
+    b = Bench()
+    b.find()
+    b.wait(r"^linked\t")
+    b.say("scan")
+    b.wait(r"^mod\t11\tok\t0")        # the body computers take other masks only
+    b.wait(r"^mod\t12\tok\t0")
+    b.wait(r"^scanend\t1")
+    b.say("check")
+    b.wait(r"^hold\t1[45]$")
+    b.wait(r"^chk\t1", 25)
+    b.wait(r"^checkend\t1\t", 90)
+    assert "== Complete" in (b.d / "data/car_check_001.txt").read_text()
+    b.close()
+
+
+def engine_just_stopped():  # START stops the engine and the ignition: 0 rpm for some seconds, then silence. Nothing may be read
+    b = Bench(dies=5000)
+    b.find()
+    b.wait(r"^linked\t")
+    b.say("check")
+    b.wait(r"^hold\t")
+    b.wait(r"^fail\tcheck", 25)
+    assert not (b.d / "data/car_check_001.txt").exists(), "a report of a sleeping car"
+    b.close()
+
+
+def off_in_the_check():     # the ignition goes off later: the report says so
+    b = Bench(dies=18000)      # the wait for a lasting ignition is 15 to 16 s
+    b.find()
+    b.wait(r"^linked\t")
+    b.say("check")
+    b.wait(r"^chk\t1", 25)
+    b.wait(r"^checkend\t0\t", 90)
+    t = (b.d / "data/car_check_001.txt").read_text()
+    assert "the ignition went off" in t and "Complete" not in t, t[-300:]
+    b.close()
+
+
 def in_a_call():
     b = Bench("incall")
     b.say("search")
@@ -374,7 +414,7 @@ def old_launcher():
     b.close()
 
 
-CASES = [just_started, why_not, phone_goes, phone_again, nameless, plugged_in_late, comes_and_goes, logs, slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
+CASES = [checked, engine_just_stopped, off_in_the_check, just_started, why_not, phone_goes, phone_again, nameless, plugged_in_late, comes_and_goes, logs, slow_person, normal, wrong_pin, refusals, second_try, ring, lost, dead, prompt, elsewhere, changed_mind, in_a_call, old_launcher]
 with ThreadPoolExecutor(7) as ex:
     def one(f):
         t = time.time()

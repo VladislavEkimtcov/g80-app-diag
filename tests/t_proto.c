@@ -124,9 +124,22 @@ static void std(void)
     dg_format(DG_U_DEG, -0.01, 1, t, sizeof t); OK(!strcmp(t, "0.0\xc2\xb0"), "%s", t);
 }
 
+static void novalue(void)       /* the cluster of a 2017 car with the ignition off (the odometer is replaced): only the miles are a value */
+{
+    uint8_t b[32];
+    int n = dg_hex("62B002D0000000FFA4000000001DF7", b, sizeof b);
+    for (int s = 0; s < DG_NSIG; s++) {
+        double v = -1;
+        if (strcmp(DG_SIGNALS[s].req, "22B002")) continue;
+        int have = dg_value(&DG_SIGNALS[s], b, (size_t)n, &v);
+        if (!strcmp(DG_SIGNALS[s].id, "G80_ODO_MI")) OK(have && v == 7671, "miles: %g", v);
+        if (!strcmp(DG_SIGNALS[s].id, "G80_ODO_KM") || !strcmp(DG_SIGNALS[s].id, "G80_FLI_VOL")) OK(!have, "%s: %g is no value", DG_SIGNALS[s].id, v);
+    }
+}
+
 int main(int argc, char **argv)
 {
-    gate(); tp(); dtcs(); std();
+    gate(); tp(); dtcs(); std(); novalue();
     captures(argc > 1 ? argv[1] : "tests/captures/g80_2018.json");
     printf("t_proto: %d checks, %d failed\n", checks, bad);
     return bad != 0;

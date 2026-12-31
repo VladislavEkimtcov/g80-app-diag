@@ -33,7 +33,7 @@ int dg_elm_volt(dg_elm *e);                 /* reads the voltage at the plug int
 int dg_ask(dg_elm *e, int hdr, const char *req, dg_msg *out, int mode);
 
 /* dg_sim.c: a dongle in a made-up G80, for the demo and the tests */
-typedef struct { int echo, spaces, headers, hdr, cleared, engine, hiccup, ign; uint64_t t0; char line[80]; size_t n; char last[80]; } dg_sim;
+typedef struct { int echo, spaces, headers, hdr, cleared, engine, hiccup, ign, dies; uint64_t t0, offat; char line[80]; size_t n; char last[80]; } dg_sim;
 void dg_sim_init(dg_sim *s);
 size_t dg_sim_feed(dg_sim *s, const void *in, size_t n, char *out, size_t max);     /* what it answers */
 
