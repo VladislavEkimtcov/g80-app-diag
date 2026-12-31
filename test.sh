@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # test.sh: every host test, those that do not depend on each other at the same time, then the target build. Exit 0 = all pass.
+# The scripts in tests/ui have a virtual clock that runs several times faster than the engine process: a wait for its answers needs plenty of it.
 # One that is not done after G80_TEST_LIMIT seconds (240) fails and says where it stood.
 #   t_proto      what may be sent, ISO-TP, fault codes, every decoder against answers of a real car
 #   test_bt.py   the engine against the launcher's Bluetooth helper on a stand-in module: pairing, faults, what the person is told

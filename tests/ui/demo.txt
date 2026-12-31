@@ -9,7 +9,7 @@ key push press
 expect-title Connecting
 wait 200
 shot 02_steps
-wait 3000
+wait 20000
 expect-title Start
 shot 03_home_linked
 key jog press -8
@@ -17,7 +17,7 @@ key push press
 expect-title Health scan
 wait 1000
 shot 04_scan_running
-wait 9000
+wait 30000
 shot 05_scan
 key push press
 expect-title Module
@@ -36,7 +36,7 @@ key push press
 expect-title Health scan
 wait 500
 shot 08b_clearing
-wait 15000
+wait 40000
 shot 09_cleared
 key back press
 expect-title Start
@@ -64,13 +64,13 @@ expect-title Start
 key jog press 2
 key push press
 expect-title Emissions check
-wait 4000
+wait 12000
 shot 14_ready
 key back press
 key right press
 key push press
 expect-title Vehicle
-wait 6000
+wait 20000
 shot 15_info
 key back press
 key right press
@@ -87,7 +87,7 @@ key push press
 expect-title Car check
 wait 200
 shot 18_check
-wait 60000
+wait 100000
 shot 19_check_done
 key back press
 key right press
