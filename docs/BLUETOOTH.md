@@ -23,7 +23,7 @@ the next evening the search found the dongle on the car.
 device and does not say so (g80-platform docs/62 §1a: the module's own code, and the car's logs say that the phone was connected). Since 0.1.3 with launcher 1.21.1 the app asks for the phone's Bluetooth to be
 turned off, looks every 6 s, and goes on by itself.
 
-**Third try on a car, 2026-12-30: works.** No phone was connected; the dongle was found, paired (no PIN question) and connected, 28 s after the app had started. The next start met the car calling
+**Third try on a car, 2026-12-30: works.** No phone was connected; the dongle was found, paired (the launcher answered the PIN by itself) and connected, 28 s after the app had started. The next start met the car calling
 its two known phones in turn: 55 s of 1004 until the person gave up; the start after it connected in 4 s.
 
 ## What can stand in the way
