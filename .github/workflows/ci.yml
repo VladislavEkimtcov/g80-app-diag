@@ -56,5 +56,18 @@ jobs:
           cat build/host/diag/logs/*.time
           head -6 build/host/diag/ui_check/data/last_demo.txt
 
+      - name: Keep the screens of a failed test
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-tests
+          path: |
+            build/host/diag/ui_*/run
+            build/host/diag/ui_*/data
+            build/host/diag/ui_*/log
+            build/host/diag/ui_*/out
+            build/host/diag/logs
+          retention-days: 7
+
       - name: Package
         run: ./package.sh
