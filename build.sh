@@ -63,6 +63,7 @@ build_tests() {   # small programs for test.sh
     hcc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$D" -o "$out/t_proto" "$D/tests/t_proto.c" "$D/dg_proto.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs) &
     hcc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$D" -o "$out/t_elm" "$D/tests/t_elm.c" "$D/dg_sim.c" "$D/dg_proto.c" &
     hcc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$D" "$DEFS" -o "$out/t_engine" "$D/tests/t_engine.c" "$D/dg_engine.c" "$D/dg_bt.c" "$D/dg_elm.c" "$D/dg_sim.c" "$D/dg_proto.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs) &
+    [ "$(uname)" != Darwin ] || hcc -dynamiclib -o "$out/free3.dylib" "$D/tests/free3.c" &
     local p rc=0
     for p in $(jobs -p); do wait "$p" || rc=1; done
     return $rc

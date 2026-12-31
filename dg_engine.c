@@ -818,12 +818,18 @@ int dg_engine_start(const char *dir)
 {
     int s[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, s) != 0) return -1;
+    for (int i = 0; i < 2; i++) {       /* not number 3, when that is free (no launcher): the SDK takes a socket there for the launcher's, and eats what comes */
+        int h = fcntl(s[i], F_DUPFD, 10);
+        if (h < 0) { close(s[0]); close(s[1]); return -1; }
+        close(s[i]);
+        s[i] = h;
+    }
     pid_t k = fork();
     if (k < 0) { close(s[0]); close(s[1]); return -1; }
     if (k == 0) {
         signal(SIGPIPE, SIG_IGN);
         close(s[0]);
-        if (s[1] != 3) close(3);        /* the launcher's line belongs to the app */
+        close(3);                      /* the launcher's line belongs to the app */
         memset(&E, 0, sizeof E);
         E.ctl = s[1];
         E.ufd = -1;

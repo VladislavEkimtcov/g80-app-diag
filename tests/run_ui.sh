@@ -12,8 +12,10 @@ if [ $# -gt 0 ]; then
     read -r u p < "$T/mod/uart"
     RUN=(python3 "$D/tests/bridge.py" "$T/mod")
 fi
-G80_DIAG_FAST=1 G80_DIAG_PACE="${G80_TEST_PACE:-12}" G80_LOG_DIR="$T/log" G80_HEADLESS="$T/run" G80_SCRIPT="$D/tests/ui/$N.txt" G80_APP_DIR="$T/app" G80_DATA_DIR="$T/data" ${RUN[@]+"${RUN[@]}"} "$B/diag" >"$T/out" 2>&1
+F=; [ -n "$M" ] || [ ! -f "$B/free3.dylib" ] || F="$B/free3.dylib"      # with a stand-in module, bridge.py holds number 3
+DYLD_INSERT_LIBRARIES="$F" G80_DIAG_FAST=1 G80_DIAG_PACE="${G80_TEST_PACE:-12}" G80_LOG_DIR="$T/log" G80_HEADLESS="$T/run" G80_SCRIPT="$D/tests/ui/$N.txt" G80_APP_DIR="$T/app" G80_DATA_DIR="$T/data" ${RUN[@]+"${RUN[@]}"} "$B/diag" >"$T/out" 2>&1
 rc=$?
+if grep -q "fd3: unknown" "$T/log/app-diag.log"; then echo "ui $N: the SDK read the engine's lines"; rc=1; fi
 if [ -n "$M" ]; then
     sleep 1; case "$(ps -o state= -p "$p")" in T*) echo "ui $N: the phone app was left paused"; rc=1 ;; esac
     kill $M; wait $M 2>/dev/null
