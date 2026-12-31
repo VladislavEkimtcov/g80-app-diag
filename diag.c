@@ -468,6 +468,8 @@ static void on_event(char *l)
 
 static void pump(g80_app *a, void *ud)
 {
+    const char *pace = getenv("G80_DIAG_PACE");      /* tests: the least real time of a tick, in ms. The clock of a script does not wait for the engine process */
+    if (pace) poll(NULL, 0, atoi(pace));
     char t[4096];
     ssize_t n;
     int any = 0;

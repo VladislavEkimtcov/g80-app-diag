@@ -12,7 +12,7 @@ if [ $# -gt 0 ]; then
     read -r u p < "$T/mod/uart"
     RUN=(python3 "$D/tests/bridge.py" "$T/mod")
 fi
-G80_DIAG_FAST=1 G80_LOG_DIR="$T/log" G80_HEADLESS="$T/run" G80_SCRIPT="$D/tests/ui/$N.txt" G80_APP_DIR="$T/app" G80_DATA_DIR="$T/data" ${RUN[@]+"${RUN[@]}"} "$B/diag" >"$T/out" 2>&1
+G80_DIAG_FAST=1 G80_DIAG_PACE=12 G80_LOG_DIR="$T/log" G80_HEADLESS="$T/run" G80_SCRIPT="$D/tests/ui/$N.txt" G80_APP_DIR="$T/app" G80_DATA_DIR="$T/data" ${RUN[@]+"${RUN[@]}"} "$B/diag" >"$T/out" 2>&1
 rc=$?
 if [ -n "$M" ]; then
     sleep 1; case "$(ps -o state= -p "$p")" in T*) echo "ui $N: the phone app was left paused"; rc=1 ;; esac

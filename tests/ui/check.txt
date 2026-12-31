@@ -1,0 +1,19 @@
+parked 1
+key jog press 6
+key push press
+expect-title Dongle
+key jog press 1
+key push press
+expect-title Connecting
+wait 200
+wait 8000
+expect-title Start
+key jog press 1
+key push press
+expect-title Car check
+wait 200
+shot 18_check
+wait 60000
+shot 19_check_done
+key back press
+expect-title Start
